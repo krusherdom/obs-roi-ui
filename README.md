@@ -40,3 +40,15 @@ This makes it the ideal companion to the ROI Editor, as the effect of changes on
 - Preview recording and streaming encoders, regardless of whether the outputs are active
 - Preview Source can be added to scenes, allowing it to be accessible via multiview and OBS projectors
 - Compatible with H.264, AV1, and HEVC
+
+## Testing ROI regions
+
+`assets/roi-test-noise-4k.mp4` is a 1 second loopable 4K noise clip for verifying that ROI
+regions actually work. Noise is nearly incompressible, so the encoder has to spread its bitrate
+thin across the whole frame; any region you prioritize (or deprioritize) becomes clearly visible
+in the encoded output.
+
+1. Add the clip as a Media Source (enable *Loop*) and stretch it to fill the canvas.
+2. Open *Tools -> ROI Editor*, drag a region onto the preview and set its priority to 100%.
+3. Watch the result in *Tools -> Encoder Output Preview* (or a recording): the region should be
+   visibly cleaner than the surrounding noise. Set priority to -100% to see the inverse.
