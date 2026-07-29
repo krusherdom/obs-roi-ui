@@ -17,6 +17,7 @@
 #include <QMainWindow>
 #include <QObject>
 #include <QMenu>
+#include <QUuid>
 
 using namespace std;
 
@@ -64,6 +65,8 @@ RoiEditor::RoiEditor(QWidget *parent)
 			 Smoothing::Edge);
 
 	connect(ui->close, &QPushButton::clicked, this, &RoiEditor::close);
+	connect(ui->roiPropName, &QLineEdit::editingFinished, this,
+		&RoiEditor::PropertiesChanges);
 	connect(ui->enableRoi, &QCheckBox::checkStateChanged, this,
 		&RoiEditor::UpdateEncoders);
 	connect(ui->excludeRecordings, &QCheckBox::checkStateChanged, this,
@@ -244,13 +247,78 @@ void RoiEditor::RefreshData()
 	UpdateEncoders();
 }
 
+obs_data_t *RoiEditor::FindRegionById(const QString &id,
+				      std::string *scene_uuid)
+{
+	if (id.isEmpty())
+		return nullptr;
+
+	const std::string idStr = id.toStdString();
+	for (auto &scene : roi_data) {
+		for (auto &roi : scene.second) {
+			if (idStr == obs_data_get_string(roi, "id")) {
+				if (scene_uuid)
+					*scene_uuid = scene.first;
+				return roi;
+			}
+		}
+	}
+
+	return nullptr;
+}
+
+bool RoiEditor::SetRegionEnabled(const QString &id, bool enabled)
+{
+	std::string scene_uuid;
+	obs_data_t *roi = FindRegionById(id, &scene_uuid);
+	if (!roi)
+		return false;
+	if (obs_data_get_bool(roi, "enabled") == enabled)
+		return false;
+
+	obs_data_set_bool(roi, "enabled", enabled);
+
+	/* Sync the list item if the region's scene is currently displayed */
+	auto var = ui->sceneSelect->currentData();
+	if (var.isValid() && var.toString().toStdString() == scene_uuid) {
+		int count = ui->roiList->count();
+		for (int idx = 0; idx < count; idx++) {
+			auto item = dynamic_cast<RoiListItem *>(
+				ui->roiList->item(idx));
+			if (!item)
+				continue;
+
+			RoiData data = item->data(ROIData).value<RoiData>();
+			if (data.id != id)
+				continue;
+
+			data.enabled = enabled;
+			item->setData(ROIData,
+				      QVariant::fromValue<RoiData>(data));
+
+			if (item == currentItem) {
+				QSignalBlocker sb(ui->roiPropEnabled);
+				ui->roiPropEnabled->setChecked(enabled);
+			}
+			break;
+		}
+	}
+
+	UpdatePreview();
+	UpdateEncoders();
+	return true;
+}
+
 void RoiEditor::PropertiesChanges()
 {
 	auto item = currentItem;
 	if (!item)
 		return;
 
-	RoiData data = {};
+	/* Start from the existing data so identity fields (id, name, type,
+	 * pinning) survive partial widget updates. */
+	RoiData data = item->data(ROIData).value<RoiData>();
+	data.name = ui->roiPropName->text();
 	data.priority = (float)ui->roiPropPrioritySlider->value() / 100.0f;
 	data.enabled = ui->roiPropEnabled->isChecked();
 	// ToDo link those to the other ones
@@ -305,6 +373,7 @@ void RoiEditor::ItemSelected(QListWidgetItem *item, QListWidgetItem *)
 	RoiData data = var.value<RoiData>();
 
 	// Generic properties
+	ui->roiPropName->setText(data.name);
 	ui->roiPropEnabled->setChecked(data.enabled);
 	ui->roiPropPrioritySlider->setValue((int)(100 * data.priority));
 
@@ -440,7 +509,16 @@ void RoiEditor::RegionItemsToData()
 		auto var = item->data(ROIData);
 		auto roi = var.value<RoiData>();
 
+		/* Regions created before ids existed get one on first save */
+		if (roi.id.isEmpty()) {
+			roi.id = QUuid::createUuid().toString(
+				QUuid::WithoutBraces);
+			item->setData(ROIData, QVariant::fromValue<RoiData>(roi));
+		}
+
 		obs_data_t *data = obs_data_create();
+		obs_data_set_string(data, "id", roi.id.toUtf8().constData());
+		obs_data_set_string(data, "name", roi.name.toUtf8().constData());
 		obs_data_set_double(data, "priority", roi.priority);
 		obs_data_set_bool(data, "enabled", roi.enabled);
 		obs_data_set_int(data, "type", item->type());
@@ -448,6 +526,9 @@ void RoiEditor::RegionItemsToData()
 		if (item->type() == RoiListItem::SceneItem) {
 			obs_data_set_int(data, "scene_item_id",
 					 roi.scene_item_id);
+			obs_data_set_string(
+				data, "scene_item_name",
+				roi.scene_item_name.toUtf8().constData());
 			obs_data_set_int(data, "smoothing_steps",
 					 roi.smoothing_steps);
 			obs_data_set_int(data, "smoothing_type",
@@ -459,6 +540,14 @@ void RoiEditor::RegionItemsToData()
 			obs_data_set_int(data, "y", roi.posY);
 			obs_data_set_int(data, "width", roi.width);
 			obs_data_set_int(data, "height", roi.height);
+			if (roi.pin_item_id >= 0) {
+				obs_data_set_int(data, "pin_item_id",
+						 roi.pin_item_id);
+				obs_data_set_int(data, "pin_offset_x",
+						 roi.pin_offset_x);
+				obs_data_set_int(data, "pin_offset_y",
+						 roi.pin_offset_y);
+			}
 			obs_data_set_int(data, "smoothing_steps",
 					 roi.smoothing_steps);
 			obs_data_set_double(data, "smoothing_priority",
@@ -483,7 +572,7 @@ void RoiEditor::RegionItemsToData()
 			obs_data_set_double(data, "center_priority_outer",
 					    roi.outer_priority);
 			obs_data_set_int(data, "center_x", roi.center_x);
-			obs_data_set_double(data, "center_y", roi.center_y);
+			obs_data_set_int(data, "center_y", roi.center_y);
 		}
 
 		roi_data[scene_uuid].emplace_back(data);
@@ -938,6 +1027,8 @@ void RoiEditor::AddRegionItem(int type)
 {
 	auto item = new RoiListItem(type);
 	RoiData roi = {};
+	roi.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	roi.type = type;
 	roi.enabled = true;
 	item->setData(ROIData, QVariant::fromValue<RoiData>(roi));
 
@@ -1279,8 +1370,17 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 		size_t count = obs_data_array_count(arr);
 
 		for (size_t idx = 0; idx < count; idx++) {
-			roi_data[uuid].emplace_back(
-				obs_data_array_item(arr, idx));
+			OBSDataAutoRelease roi = obs_data_array_item(arr, idx);
+			/* Regions saved before ids existed get a stable one
+			 * assigned at load so hotkeys/automation can address
+			 * them; it persists on next save. */
+			if (!obs_data_has_user_value(roi, "id")) {
+				QString id = QUuid::createUuid().toString(
+					QUuid::WithoutBraces);
+				obs_data_set_string(roi, "id",
+						    id.toUtf8().constData());
+			}
+			roi_data[uuid].emplace_back(std::move(roi));
 		}
 
 		obs_data_item_next(&item);
@@ -1325,6 +1425,9 @@ RoiData RoiData::fromObsData(obs_data_t *obj)
 {
 	RoiData data{};
 
+	data.id = obs_data_get_string(obj, "id");
+	data.name = obs_data_get_string(obj, "name");
+	data.type = (int)obs_data_get_int(obj, "type");
 	data.scene_item_name = obs_data_get_string(obj, "scene_item_name");
 	data.posX = obs_data_get_int(obj, "x");
 	data.posY = obs_data_get_int(obj, "y");
@@ -1353,6 +1456,13 @@ RoiData RoiData::fromObsData(obs_data_t *obj)
 		data.center_x = obs_data_get_int(obj, "center_x");
 	if (obs_data_has_user_value(obj, "center_y"))
 		data.center_y = obs_data_get_int(obj, "center_y");
+	if (obs_data_has_user_value(obj, "pin_item_id")) {
+		data.pin_item_id = obs_data_get_int(obj, "pin_item_id");
+		data.pin_offset_x =
+			(int32_t)obs_data_get_int(obj, "pin_offset_x");
+		data.pin_offset_y =
+			(int32_t)obs_data_get_int(obj, "pin_offset_y");
+	}
 
 	return data;
 }
@@ -1387,7 +1497,9 @@ void RoiListItem::setData(int role, const QVariant &value)
 		desc += "] ";
 	}
 
-	if (type() == Manual) {
+	if (!roi.name.isEmpty()) {
+		desc += roi.name;
+	} else if (type() == Manual) {
 		desc += QString(obs_module_text("ROI.Item.ManualRegion"))
 				.arg(roi.width)
 				.arg(roi.height)

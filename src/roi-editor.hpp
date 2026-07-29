@@ -9,11 +9,18 @@
 class RoiListItem;
 class QCloseEvent;
 
-// ToDo add type to data as well?
 struct RoiData {
+	/* Identity (stable across sessions) */
+	QString id;
+	QString name;
+	int type = -1; // RoiListItem::RoiItemType
 	/* Scene item type*/
 	QString scene_item_name;
 	int64_t scene_item_id = -1;
+	/* Manual type: optional pin to a scene item */
+	int64_t pin_item_id = -1;
+	int32_t pin_offset_x = 0;
+	int32_t pin_offset_y = 0;
 	/* Manual type */
 	uint32_t posX, posY, width, height;
 	/* Center focus type */
@@ -60,6 +67,16 @@ public:
 	void ConnectSceneSignals();
 	void LoadRoisFromOBSData(obs_data_t *obj);
 	void SaveRoisToOBSData(obs_data_t *obj) const;
+
+	/* Single entry point for hotkeys/automation. Mutates roi_data directly
+	 * so it works while the dialog is closed; updates the list item if the
+	 * region's scene is currently displayed. Returns true if the enabled
+	 * state actually changed. */
+	bool SetRegionEnabled(const QString &id, bool enabled);
+	/* Returns borrowed obs_data for the region, or nullptr. Optionally
+	 * outputs the scene UUID the region belongs to. */
+	obs_data_t *FindRegionById(const QString &id,
+				   std::string *scene_uuid = nullptr);
 
 public slots:
 	void ShowHideDialog();

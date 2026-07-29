@@ -92,6 +92,23 @@
          </property>
          <layout class="QFormLayout" name="formLayout_3">
           <item row="0" column="0">
+           <widget class="QLabel" name="roiPropNameLabel">
+            <property name="text">
+             <string>ROI.Property.Name</string>
+            </property>
+            <property name="buddy">
+             <cstring>roiPropName</cstring>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QLineEdit" name="roiPropName">
+            <property name="clearButtonEnabled">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
            <widget class="QLabel" name="roiPropPriorityLabel">
             <property name="text">
              <string>ROI.Property.Priority</string>
@@ -101,7 +118,7 @@
             </property>
            </widget>
           </item>
-          <item row="0" column="1">
+          <item row="1" column="1">
            <layout class="QHBoxLayout" name="horizontalLayout_7">
             <item>
              <widget class="QSlider" name="roiPropPrioritySlider">
@@ -137,7 +154,7 @@
             </item>
            </layout>
           </item>
-          <item row="1" column="1">
+          <item row="2" column="1">
            <widget class="QCheckBox" name="roiPropEnabled">
             <property name="text">
              <string>ROI.Property.Enabled</string>
