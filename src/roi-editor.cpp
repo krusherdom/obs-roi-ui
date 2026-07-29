@@ -446,10 +446,15 @@ void RoiEditor::RegisterRegionHotkeys()
 				obs_data_get_array(data, "hotkey_enable");
 			OBSDataArrayAutoRelease a1 =
 				obs_data_get_array(data, "hotkey_disable");
-			obs_hotkey_pair_load(pair, a0, a1);
+			if (a0 || a1)
+				obs_hotkey_pair_load(pair, a0, a1);
 
+			/* Copy the key first: evaluation order of emplace
+			 * arguments is unspecified and std::move(ctx) must
+			 * not empty ctx before ctx->id is read */
+			std::string key = ctx->id;
 			hotkeyPairs.emplace(
-				ctx->id,
+				std::move(key),
 				std::make_pair(pair, std::move(ctx)));
 		}
 	}
