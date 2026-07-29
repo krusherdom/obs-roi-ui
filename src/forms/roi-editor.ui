@@ -652,6 +652,19 @@
              </item>
             </layout>
            </item>
+           <item row="4" column="0">
+            <widget class="QLabel" name="roiPropPinItemLabel">
+             <property name="text">
+              <string>ROI.Property.PinItem</string>
+             </property>
+             <property name="buddy">
+              <cstring>roiPropPinItem</cstring>
+             </property>
+            </widget>
+           </item>
+           <item row="4" column="1">
+            <widget class="QComboBox" name="roiPropPinItem"/>
+           </item>
           </layout>
          </widget>
         </widget>

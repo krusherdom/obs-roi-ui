@@ -23,6 +23,7 @@ OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 
 void InitRoiEditor(void);
+void FreeRoiEditor(void);
 void InitEncoderPreview(void);
 
 bool obs_module_load(void)
@@ -36,5 +37,6 @@ bool obs_module_load(void)
 
 void obs_module_unload(void)
 {
+	FreeRoiEditor();
 	obs_log(LOG_INFO, "plugin unloaded");
 }

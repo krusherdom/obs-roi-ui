@@ -95,6 +95,8 @@ RoiEditor::RoiEditor(QWidget *parent)
 		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropSceneItem, &QComboBox::currentIndexChanged, this,
 		&RoiEditor::PropertiesChanges);
+	connect(ui->roiPropPinItem, &QComboBox::currentIndexChanged, this,
+		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropEnabled, &QCheckBox::checkStateChanged, this,
 		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropOuterPrioritySlider, &QSlider::valueChanged, this,
@@ -206,9 +208,36 @@ void RoiEditor::RefreshSceneList()
 	ui->sceneSelect->setCurrentIndex(idx);
 }
 
+struct SceneItemEnumCtx {
+	QComboBox *combo;
+	bool in_group = false;
+};
+
+static bool AddSceneItemToCombo(obs_scene_t *, obs_sceneitem_t *item,
+				void *param)
+{
+	auto ctx = static_cast<SceneItemEnumCtx *>(param);
+
+	QString name = QString::fromUtf8(
+		obs_source_get_name(obs_sceneitem_get_source(item)));
+	if (ctx->in_group)
+		name.prepend(QStringLiteral("   "));
+
+	ctx->combo->addItem(name, (qlonglong)obs_sceneitem_get_id(item));
+
+	if (obs_sceneitem_is_group(item)) {
+		ctx->in_group = true;
+		obs_sceneitem_group_enum_items(item, AddSceneItemToCombo, ctx);
+		ctx->in_group = false;
+	}
+
+	return true;
+}
+
 void RoiEditor::RefreshSceneItems()
 {
-	if (!ui->roiPropSceneItem->isVisible())
+	if (!ui->roiPropSceneItem->isVisible() &&
+	    !ui->roiPropPinItem->isVisible())
 		return;
 
 	auto sceneVar = ui->sceneSelect->currentData();
@@ -220,25 +249,34 @@ void RoiEditor::RefreshSceneItems()
 		return;
 
 	QSignalBlocker sb(ui->roiPropSceneItem);
+	QSignalBlocker sb2(ui->roiPropPinItem);
 	QVariant scene_item_id = ui->roiPropSceneItem->currentData();
+	QVariant pin_item_id = ui->roiPropPinItem->currentData();
 
 	ui->roiPropSceneItem->clear();
-	obs_scene_enum_items(
-		obs_scene_from_source(source),
-		[](obs_scene_t *, obs_sceneitem_t *item, void *param) -> bool {
-			auto cb = static_cast<QComboBox *>(param);
-			cb->addItem(obs_source_get_name(
-					    obs_sceneitem_get_source(item)),
-				    obs_sceneitem_get_id(item));
-			return true;
-		},
-		ui->roiPropSceneItem);
+	ui->roiPropPinItem->clear();
+	ui->roiPropPinItem->addItem(obs_module_text("ROI.Property.PinItem.None"),
+				    (qlonglong)-1);
+
+	SceneItemEnumCtx ctx;
+	ctx.combo = ui->roiPropSceneItem;
+	obs_scene_enum_items(obs_scene_from_source(source), AddSceneItemToCombo,
+			     &ctx);
+
+	SceneItemEnumCtx pinCtx;
+	pinCtx.combo = ui->roiPropPinItem;
+	obs_scene_enum_items(obs_scene_from_source(source), AddSceneItemToCombo,
+			     &pinCtx);
 
 	if (scene_item_id.isValid()) {
 		int idx = ui->roiPropSceneItem->findData(
 			scene_item_id.toLongLong());
 		if (idx != -1)
 			ui->roiPropSceneItem->setCurrentIndex(idx);
+	}
+	if (pin_item_id.isValid()) {
+		int idx = ui->roiPropPinItem->findData(pin_item_id.toLongLong());
+		ui->roiPropPinItem->setCurrentIndex(idx != -1 ? idx : 0);
 	}
 }
 
@@ -355,10 +393,72 @@ void RoiEditor::PropertiesChanges()
 		data.scene_item_id =
 			ui->roiPropSceneItem->currentData().toLongLong();
 	} else if (item->type() == RoiListItem::Manual) {
-		data.posX = ui->roiPropPosX->value();
-		data.posY = ui->roiPropPosY->value();
 		data.width = ui->roiPropSizeX->value();
 		data.height = ui->roiPropSizeY->value();
+
+		auto pinVar = ui->roiPropPinItem->currentData();
+		const int64_t new_pin = pinVar.isValid() ? pinVar.toLongLong()
+							 : -1;
+
+		if (new_pin != data.pin_item_id) {
+			/* Pin target changed: keep the region where it
+			 * currently is on screen */
+			auto sceneVar = ui->sceneSelect->currentData();
+			OBSSourceAutoRelease src =
+				sceneVar.isValid()
+					? obs_get_source_by_uuid(
+						  sceneVar.toString()
+							  .toStdString()
+							  .c_str())
+					: nullptr;
+			obs_scene_t *scn =
+				src ? obs_scene_from_source(src) : nullptr;
+
+			obs_encoder_roi aabb;
+			int32_t abs_x, abs_y;
+			if (data.pin_item_id >= 0 && scn &&
+			    RoiResolveTrackedRect(scn, data.pin_item_id, 0.0f,
+						  aabb)) {
+				abs_x = (int32_t)aabb.left + data.pin_offset_x;
+				abs_y = (int32_t)aabb.top + data.pin_offset_y;
+			} else {
+				abs_x = (int32_t)data.posX;
+				abs_y = (int32_t)data.posY;
+			}
+
+			if (new_pin >= 0 && scn &&
+			    RoiResolveTrackedRect(scn, new_pin, 0.0f, aabb)) {
+				data.pin_offset_x =
+					abs_x - (int32_t)aabb.left;
+				data.pin_offset_y = abs_y - (int32_t)aabb.top;
+			} else if (new_pin >= 0) {
+				data.pin_offset_x = 0;
+				data.pin_offset_y = 0;
+			} else {
+				data.posX = (uint32_t)std::max(abs_x, 0);
+				data.posY = (uint32_t)std::max(abs_y, 0);
+			}
+			data.pin_item_id = new_pin;
+
+			/* Retarget position spinboxes to the new semantics;
+			 * currentItem is nulled so setValue doesn't recurse */
+			auto prev = currentItem;
+			currentItem = nullptr;
+			const bool pinned = new_pin >= 0;
+			ui->roiPropPosX->setMinimum(pinned ? -16384 : 0);
+			ui->roiPropPosY->setMinimum(pinned ? -16384 : 0);
+			ui->roiPropPosX->setValue(pinned ? data.pin_offset_x
+							 : (int)data.posX);
+			ui->roiPropPosY->setValue(pinned ? data.pin_offset_y
+							 : (int)data.posY);
+			currentItem = prev;
+		} else if (data.pin_item_id >= 0) {
+			data.pin_offset_x = ui->roiPropPosX->value();
+			data.pin_offset_y = ui->roiPropPosY->value();
+		} else {
+			data.posX = ui->roiPropPosX->value();
+			data.posY = ui->roiPropPosY->value();
+		}
 	} else if (item->type() == RoiListItem::CenterFocus) {
 		data.inner_radius = ui->roiPropRadiusInnerSb->value();
 		data.inner_aspect = ui->roiPropRadiusInnerAspect->isChecked();
@@ -423,8 +523,21 @@ void RoiEditor::ItemSelected(QListWidgetItem *item, QListWidgetItem *)
 		ui->roiPropertiesStack->setCurrentWidget(
 			ui->roiManualPropertiesGroupBox);
 
-		ui->roiPropPosX->setValue(data.posX);
-		ui->roiPropPosY->setValue(data.posY);
+		RefreshSceneItems();
+
+		const bool pinned = data.pin_item_id >= 0;
+		int pinIdx = ui->roiPropPinItem->findData(
+			(qlonglong)data.pin_item_id);
+		ui->roiPropPinItem->setCurrentIndex(pinIdx != -1 ? pinIdx : 0);
+
+		/* When pinned, the position spinboxes edit the offset from
+		 * the pinned item (may be negative) */
+		ui->roiPropPosX->setMinimum(pinned ? -16384 : 0);
+		ui->roiPropPosY->setMinimum(pinned ? -16384 : 0);
+		ui->roiPropPosX->setValue(pinned ? data.pin_offset_x
+						 : (int)data.posX);
+		ui->roiPropPosY->setValue(pinned ? data.pin_offset_y
+						 : (int)data.posY);
 		ui->roiPropSizeX->setValue(data.width);
 		ui->roiPropSizeY->setValue(data.height);
 
@@ -608,41 +721,6 @@ void RoiEditor::RegionItemsToData()
 	}
 }
 
-static obs_encoder_roi GetItemROI(obs_sceneitem_t *item, float priority)
-{
-	obs_encoder_roi roi;
-
-	matrix4 boxTransform;
-	obs_sceneitem_get_box_transform(item, &boxTransform);
-
-	/* ToDo: Scale to output resolution. */
-
-	vec3 tl, br;
-	vec3_set(&tl, M_INFINITE, M_INFINITE, 0.0f);
-	vec3_set(&br, -M_INFINITE, -M_INFINITE, 0.0f);
-
-	auto GetMinPos = [&](float x, float y) {
-		vec3 pos;
-		vec3_set(&pos, x, y, 0.0f);
-		vec3_transform(&pos, &pos, &boxTransform);
-		vec3_min(&tl, &tl, &pos);
-		vec3_max(&br, &br, &pos);
-	};
-
-	GetMinPos(0.0f, 0.0f);
-	GetMinPos(1.0f, 0.0f);
-	GetMinPos(0.0f, 1.0f);
-	GetMinPos(1.0f, 1.0f);
-
-	roi.left = static_cast<uint32_t>(std::max(tl.x, 0.0f));
-	roi.top = static_cast<uint32_t>(std::max(tl.y, 0.0f));
-	roi.right = static_cast<uint32_t>(std::max(br.x, 0.0f));
-	roi.bottom = static_cast<uint32_t>(std::max(br.y, 0.0f));
-	roi.priority = priority;
-
-	return roi;
-}
-
 static constexpr int32_t kMinBlockSize = 16; // Use H.264 as a baseline
 
 static void BuildInnerRegions(vector<obs_encoder_roi> &rois, float priority,
@@ -808,61 +886,60 @@ static void BuildCenterFocusROI(vector<obs_encoder_roi> &rois, obs_data_t *data,
 			  aspect_outer, width, height);
 }
 
-/// Split specified ROI up into multiple based on given mode
-static void SmoothROI(vector<obs_encoder_roi> &regions,
-		      const obs_encoder_roi &roi, RoiEditor::Smoothing type,
-		      int steps, const double edge_priority)
+/* True for region types that must be re-evaluated against the live scene
+ * every frame (Scene Item regions, and Manual regions pinned to an item) */
+static bool RegionIsTracked(obs_data_t *data)
 {
-	int max_steps = 0;
-	uint32_t width = roi.right - roi.left;
-	uint32_t height = roi.bottom - roi.top;
+	auto type = static_cast<RoiListItem::RoiItemType>(
+		obs_data_get_int(data, "type"));
 
-	// Figure out how many steps we can even do
-	if (type == RoiEditor::Inside) {
-		max_steps = std::min(width / kMinBlockSize / 2,
-				     height / kMinBlockSize / 2);
-	} else if (type == RoiEditor::Outside) {
-		max_steps = 64; // limit to something reasonable
-	} else if (type == RoiEditor::Edge) {
-		// Effectively gives us inside + outside
-		max_steps = std::min(width / kMinBlockSize + 1,
-				     height / kMinBlockSize + 1);
-	}
+	if (type == RoiListItem::SceneItem)
+		return true;
 
-	steps = std::min(steps, max_steps);
+	return type == RoiListItem::Manual &&
+	       obs_data_has_user_value(data, "pin_item_id");
+}
 
-	if (type == RoiEditor::None || steps < 2) {
-		regions.push_back(roi);
-		return;
-	}
+/// Expand a non-tracked (Manual fixed / Center Focus) region into rects
+static void ExpandStaticRegion(obs_data_t *data, obs_source_t *source,
+			       vector<obs_encoder_roi> &regions)
+{
+	float priority = obs_data_get_double(data, "priority");
+	auto type = static_cast<RoiListItem::RoiItemType>(
+		obs_data_get_int(data, "type"));
 
-	// Just create a bunch of additional zones fading to outside priority
-	double interval = (roi.priority - edge_priority) / (double)(steps - 1);
+	if (type == RoiListItem::Manual) {
+		uint32_t left = (uint32_t)obs_data_get_int(data, "x");
+		uint32_t top = (uint32_t)obs_data_get_int(data, "y");
+		uint32_t right =
+			left + (uint32_t)obs_data_get_int(data, "width");
+		uint32_t bottom =
+			top + (uint32_t)obs_data_get_int(data, "height");
 
-	int32_t step_offset = 0;
-	if (type == RoiEditor::Edge)
-		step_offset = -steps / 2 + 1;
-	else if (type == RoiEditor::Inside)
-		step_offset = -steps + 1;
+		// Invalid ROI
+		if (right == 0 || bottom == 0)
+			return;
 
-	for (int32_t step = 0; step < steps; step++) {
-		float region_priority = std::clamp(
-			roi.priority - (float)(interval * step), -1.0f, 1.0f);
+		obs_encoder_roi roi{top, bottom, left, right, priority};
 
-		int32_t mul = step + step_offset;
-		uint32_t top = std::clamp(
-			(int32_t)roi.top - kMinBlockSize * mul, 0, 16384);
-		uint32_t bottom = std::clamp(
-			(int32_t)roi.bottom + kMinBlockSize * mul, 0, 16384);
-		uint32_t left = std::clamp(
-			(int32_t)roi.left - kMinBlockSize * mul, 0, 16384);
-		uint32_t right = std::clamp(
-			(int32_t)roi.right + kMinBlockSize * mul, 0, 16384);
+		int smoothing_type = obs_data_get_int(data, "smoothing_type");
+		int smoothing_steps =
+			obs_data_get_int(data, "smoothing_steps");
+		double smoothing_priority =
+			obs_data_get_double(data, "smoothing_priority");
 
-		obs_encoder_roi step_region = {
-			top, bottom, left, right, region_priority,
-		};
-		regions.push_back(step_region);
+		if (smoothing_type != kRoiSmoothingNone &&
+		    smoothing_steps > 1 && smoothing_priority != priority) {
+			RoiSmoothExpand(regions, roi, smoothing_type,
+					smoothing_steps, smoothing_priority);
+		} else {
+			regions.push_back(roi);
+		}
+
+	} else if (type == RoiListItem::CenterFocus) {
+		uint32_t cx = obs_source_get_width(source);
+		uint32_t cy = obs_source_get_height(source);
+		BuildCenterFocusROI(regions, data, cx, cy);
 	}
 }
 
@@ -879,70 +956,54 @@ vector<obs_encoder_roi> RoiEditor::RegionsFromData(const string &uuid)
 	vector<obs_encoder_roi> regions;
 
 	for (obs_data_t *data : region_data) {
-		float priority = obs_data_get_double(data, "priority");
-
 		if (!obs_data_get_bool(data, "enabled"))
 			continue;
 
+		if (!RegionIsTracked(data)) {
+			ExpandStaticRegion(data, source, regions);
+			continue;
+		}
+
+		float priority = obs_data_get_double(data, "priority");
 		auto type = static_cast<RoiListItem::RoiItemType>(
 			obs_data_get_int(data, "type"));
-		auto smoothing_type = static_cast<RoiEditor::Smoothing>(
-			obs_data_get_int(data, "smoothing_type"));
-		int smoothing_steps = obs_data_get_int(data, "smoothing_steps");
+		int smoothing_type = obs_data_get_int(data, "smoothing_type");
+		int smoothing_steps =
+			obs_data_get_int(data, "smoothing_steps");
 		double smoothing_priority =
 			obs_data_get_double(data, "smoothing_priority");
 
+		obs_encoder_roi roi;
+		bool valid;
+
 		if (type == RoiListItem::SceneItem) {
-			/* Scene Item ROI */
-			int64_t id = obs_data_get_int(data, "scene_item_id");
-			OBSSceneItem sceneItem = obs_scene_find_sceneitem_by_id(
-				obs_scene_from_source(source), id);
+			valid = RoiResolveTrackedRect(
+				obs_scene_from_source(source),
+				obs_data_get_int(data, "scene_item_id"),
+				priority, roi);
+		} else {
+			/* Manual pinned to a scene item */
+			valid = RoiResolvePinnedRect(
+				obs_scene_from_source(source),
+				obs_data_get_int(data, "pin_item_id"),
+				(int32_t)obs_data_get_int(data,
+							  "pin_offset_x"),
+				(int32_t)obs_data_get_int(data,
+							  "pin_offset_y"),
+				(uint32_t)obs_data_get_int(data, "width"),
+				(uint32_t)obs_data_get_int(data, "height"),
+				priority, roi);
+		}
 
-			if (sceneItem && obs_sceneitem_visible(sceneItem)) {
-				auto roi = GetItemROI(sceneItem, priority);
-				if (roi.bottom == 0 || roi.right == 0)
-					continue;
+		if (!valid)
+			continue;
 
-				if (smoothing_type != Smoothing::None &&
-				    smoothing_steps > 1 &&
-				    smoothing_priority != priority) {
-					SmoothROI(regions, roi, smoothing_type,
-						  smoothing_steps,
-						  smoothing_priority);
-				} else {
-					regions.push_back(roi);
-				}
-			}
-
-		} else if (type == RoiListItem::Manual) {
-			/* Fixed ROI */
-			uint32_t left = (uint32_t)obs_data_get_int(data, "x");
-			uint32_t top = (uint32_t)obs_data_get_int(data, "y");
-			uint32_t right = left + (uint32_t)obs_data_get_int(
-							data, "width");
-			uint32_t bottom = top + (uint32_t)obs_data_get_int(
-							data, "height");
-
-			// Invalid ROI
-			if (right == 0 || bottom == 0)
-				continue;
-
-			obs_encoder_roi roi{top, bottom, left, right, priority};
-
-			if (smoothing_type != Smoothing::None &&
-			    smoothing_steps > 1 &&
-			    smoothing_priority != priority) {
-				SmoothROI(regions, roi, smoothing_type,
-					  smoothing_steps, smoothing_priority);
-			} else {
-				regions.push_back(roi);
-			}
-
-		} else if (type == RoiListItem::CenterFocus) {
-			/* Center-focus ROI */
-			uint32_t cx = obs_source_get_width(source);
-			uint32_t cy = obs_source_get_height(source);
-			BuildCenterFocusROI(regions, data, cx, cy);
+		if (smoothing_type != kRoiSmoothingNone &&
+		    smoothing_steps > 1 && smoothing_priority != priority) {
+			RoiSmoothExpand(regions, roi, smoothing_type,
+					smoothing_steps, smoothing_priority);
+		} else {
+			regions.push_back(roi);
 		}
 	}
 
@@ -983,24 +1044,42 @@ void RoiEditor::BuildOverlayRegions()
 			region.selected = (item == current);
 
 			if (item->type() == RoiListItem::Manual) {
-				region.rect = QRectF(data.posX, data.posY,
-						     data.width, data.height);
-				region.movable = data.pin_item_id < 0;
-			} else if (item->type() == RoiListItem::SceneItem) {
-				if (source) {
-					OBSSceneItem si =
-						obs_scene_find_sceneitem_by_id(
-							obs_scene_from_source(
-								source),
-							data.scene_item_id);
-					if (si && obs_sceneitem_visible(si)) {
-						auto roi = GetItemROI(si, 0.0f);
+				if (data.pin_item_id >= 0) {
+					/* Pinned: live position, not editable
+					 * by dragging */
+					obs_encoder_roi roi;
+					if (source &&
+					    RoiResolvePinnedRect(
+						    obs_scene_from_source(
+							    source),
+						    data.pin_item_id,
+						    data.pin_offset_x,
+						    data.pin_offset_y,
+						    data.width, data.height,
+						    0.0f, roi)) {
 						region.rect = QRectF(
 							QPointF(roi.left,
 								roi.top),
 							QPointF(roi.right,
 								roi.bottom));
 					}
+				} else {
+					region.rect =
+						QRectF(data.posX, data.posY,
+						       data.width,
+						       data.height);
+					region.movable = true;
+				}
+			} else if (item->type() == RoiListItem::SceneItem) {
+				obs_encoder_roi roi;
+				if (source &&
+				    RoiResolveTrackedRect(
+					    obs_scene_from_source(source),
+					    data.scene_item_id, 0.0f, roi)) {
+					region.rect = QRectF(
+						QPointF(roi.left, roi.top),
+						QPointF(roi.right,
+							roi.bottom));
 				}
 			} else if (item->type() == RoiListItem::CenterFocus) {
 				region.hasCenter = true;
@@ -1227,8 +1306,58 @@ void RoiEditor::UpdateEncoders()
 	}
 
 	snap->enabled = ui->enableRoi->isChecked();
-	if (snap->enabled && roi_data.count(uuid))
-		snap->canvas_rects = RegionsFromData(uuid);
+	snap->scene = OBSGetWeakRef(scene);
+
+	if (snap->enabled && roi_data.count(uuid)) {
+		for (obs_data_t *data : roi_data[uuid]) {
+			if (!obs_data_get_bool(data, "enabled"))
+				continue;
+
+			RoiRegionEntry entry;
+
+			if (RegionIsTracked(data)) {
+				auto type = static_cast<
+					RoiListItem::RoiItemType>(
+					obs_data_get_int(data, "type"));
+
+				entry.is_tracked = true;
+				entry.pinned = type == RoiListItem::Manual;
+				entry.item_id =
+					entry.pinned
+						? obs_data_get_int(
+							  data, "pin_item_id")
+						: obs_data_get_int(
+							  data,
+							  "scene_item_id");
+				entry.off_x = (int32_t)obs_data_get_int(
+					data, "pin_offset_x");
+				entry.off_y = (int32_t)obs_data_get_int(
+					data, "pin_offset_y");
+				entry.pin_w = (uint32_t)obs_data_get_int(
+					data, "width");
+				entry.pin_h = (uint32_t)obs_data_get_int(
+					data, "height");
+				entry.priority = (float)obs_data_get_double(
+					data, "priority");
+				entry.smoothing_type = (int)obs_data_get_int(
+					data, "smoothing_type");
+				entry.smoothing_steps = (int)obs_data_get_int(
+					data, "smoothing_steps");
+				entry.smoothing_priority =
+					(float)obs_data_get_double(
+						data, "smoothing_priority");
+
+				snap->has_tracked = true;
+			} else {
+				ExpandStaticRegion(data, scene,
+						   entry.static_rects);
+				if (entry.static_rects.empty())
+					continue;
+			}
+
+			snap->entries.push_back(std::move(entry));
+		}
+	}
 
 	for (obs_encoder_t *enc : encoders)
 		snap->encoders.emplace_back(OBSGetWeakRef(enc));
@@ -1331,8 +1460,12 @@ void RoiEditor::on_actionRoiDown_triggered()
 void RoiEditor::SceneItemChanged(void *param, calldata_t *)
 {
 	RoiEditor *window = reinterpret_cast<RoiEditor *>(param);
-	QMetaObject::invokeMethod(window, "UpdatePreview");
-	QMetaObject::invokeMethod(window, "UpdateEncoders");
+	/* Queued: item_transform can fire on the graphics thread for group
+	 * children. Encoders are NOT updated from here - tracked geometry is
+	 * re-evaluated every frame by the tracker tick, which rate-limits
+	 * encoder ROI rebuilds during continuous item movement. */
+	QMetaObject::invokeMethod(window, "UpdatePreview",
+				  Qt::QueuedConnection);
 }
 
 void RoiEditor::ItemRemovedOrAdded(void *param, calldata_t *)
@@ -1876,6 +2009,11 @@ static void SaveRoiEditor(obs_data_t *save_data, bool saving, void *)
 static void OBSEvent(obs_frontend_event event, void *)
 {
 	switch (event) {
+	/* FINISHED_LOADING/SCENE_COLLECTION_CHANGED: without these, scene
+	 * signals were only connected after the first manual scene switch,
+	 * leaving item tracking dead from startup until then. */
+	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
 	case OBS_FRONTEND_EVENT_SCENE_CHANGED:
 		roi_edit->UpdateEncoders();
 		roi_edit->ConnectSceneSignals();
@@ -1910,6 +2048,13 @@ extern "C" void InitRoiEditor()
 	obs_frontend_add_save_callback(SaveRoiEditor, nullptr);
 	obs_frontend_add_event_callback(OBSEvent, nullptr);
 
+	GetRoiTracker()->Start();
+
 	QAction::connect(action, &QAction::triggered, roi_edit,
 			 &RoiEditor::ShowHideDialog);
+}
+
+extern "C" void FreeRoiEditor()
+{
+	GetRoiTracker()->Stop();
 }
