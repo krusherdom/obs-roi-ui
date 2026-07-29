@@ -25,6 +25,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 void InitRoiEditor(void);
 void FreeRoiEditor(void);
 void InitEncoderPreview(void);
+void InitRoiWebsocket(void);
 
 bool obs_module_load(void)
 {
@@ -33,6 +34,12 @@ bool obs_module_load(void)
 	obs_log(LOG_INFO, "plugin loaded successfully (version %s)",
 		PLUGIN_VERSION);
 	return true;
+}
+
+/* obs-websocket requires vendor registration to happen in post_load */
+void obs_module_post_load(void)
+{
+	InitRoiWebsocket();
 }
 
 void obs_module_unload(void)

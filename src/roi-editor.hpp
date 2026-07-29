@@ -85,6 +85,12 @@ public:
 	void RegisterRegionHotkeys();
 	void UnregisterRegionHotkeys();
 
+	/* Accessors for the obs-websocket vendor API (UI thread only) */
+	obs_data_array_t *EnumRegionsData(const char *scene_uuid); /* +1 ref */
+	QString FindRegionIdByName(const QString &name);
+	bool RoiGloballyEnabled() const;
+	size_t TotalRegionCount() const;
+
 public slots:
 	void ShowHideDialog();
 	void UpdateEncoders();
@@ -181,6 +187,8 @@ private:
 };
 
 enum ROIDataRoles { ROIData = Qt::UserRole };
+
+extern RoiEditor *roi_edit;
 
 class RoiListItem : public QListWidgetItem {
 

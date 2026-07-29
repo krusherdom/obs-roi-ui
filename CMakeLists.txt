@@ -57,6 +57,8 @@ target_sources(
     src/roi-preview.hpp
     src/roi-tracker.cpp
     src/roi-tracker.hpp
+    src/roi-websocket.cpp
+    src/roi-websocket.hpp
 )
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/forms/roi-editor.ui src/forms/encoder-preview.ui)
 
@@ -72,6 +74,7 @@ target_sources(
     src/external/qt-display.cpp
     src/external/qt-wrappers.hpp
     src/external/qt-wrappers.cpp
+    src/external/obs-websocket-api.h
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})

@@ -1,5 +1,6 @@
 #include "roi-editor.hpp"
 #include "roi-tracker.hpp"
+#include "roi-websocket.hpp"
 
 #ifdef BUILD_STANDALONE
 #include "external/display-helpers.hpp"
@@ -308,6 +309,64 @@ void RoiEditor::RefreshData()
 	UpdateEncoders();
 }
 
+obs_data_array_t *RoiEditor::EnumRegionsData(const char *scene_uuid)
+{
+	obs_data_array_t *arr = obs_data_array_create();
+
+	for (auto &scene : roi_data) {
+		if (scene_uuid && scene.first != scene_uuid)
+			continue;
+
+		for (obs_data_t *data : scene.second) {
+			OBSDataAutoRelease entry = obs_data_create();
+			obs_data_set_string(entry, "id",
+					    obs_data_get_string(data, "id"));
+			obs_data_set_string(entry, "name",
+					    obs_data_get_string(data, "name"));
+			obs_data_set_int(entry, "type",
+					 obs_data_get_int(data, "type"));
+			obs_data_set_bool(entry, "enabled",
+					  obs_data_get_bool(data, "enabled"));
+			obs_data_set_string(entry, "scene_uuid",
+					    scene.first.c_str());
+			obs_data_array_push_back(arr, entry);
+		}
+	}
+
+	return arr;
+}
+
+QString RoiEditor::FindRegionIdByName(const QString &name)
+{
+	QString found;
+	const std::string nameStr = name.toStdString();
+
+	for (auto &scene : roi_data) {
+		for (obs_data_t *data : scene.second) {
+			if (nameStr != obs_data_get_string(data, "name"))
+				continue;
+			if (!found.isEmpty())
+				return QString(); /* ambiguous */
+			found = obs_data_get_string(data, "id");
+		}
+	}
+
+	return found;
+}
+
+bool RoiEditor::RoiGloballyEnabled() const
+{
+	return ui->enableRoi->isChecked();
+}
+
+size_t RoiEditor::TotalRegionCount() const
+{
+	size_t count = 0;
+	for (const auto &scene : roi_data)
+		count += scene.second.size();
+	return count;
+}
+
 static QString RegionDisplayName(obs_data_t *data)
 {
 	const char *name = obs_data_get_string(data, "name");
@@ -472,6 +531,9 @@ bool RoiEditor::SetRegionEnabled(const QString &id, bool enabled)
 
 	UpdatePreview();
 	UpdateEncoders();
+
+	EmitRegionEnabledChanged(id.toUtf8().constData(), enabled);
+
 	return true;
 }
 
