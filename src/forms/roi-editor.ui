@@ -704,7 +704,7 @@
         </widget>
        </item>
        <item>
-        <widget class="OBSQTDisplay" name="preview" native="true">
+        <widget class="RoiPreview" name="preview" native="true">
          <property name="sizePolicy">
           <sizepolicy hsizetype="Expanding" vsizetype="Expanding">
            <horstretch>0</horstretch>
@@ -877,9 +877,9 @@
  </widget>
  <customwidgets>
   <customwidget>
-   <class>OBSQTDisplay</class>
+   <class>RoiPreview</class>
    <extends>QWidget</extends>
-   <header>external/qt-display.hpp</header>
+   <header>roi-preview.hpp</header>
    <container>1</container>
   </customwidget>
  </customwidgets>

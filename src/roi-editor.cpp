@@ -123,6 +123,24 @@ RoiEditor::RoiEditor(QWidget *parent)
 		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropRadiusInnerCircle, &QCheckBox::checkStateChanged, this,
 		&RoiEditor::PropertiesChanges);
+
+	ConnectPreviewSignals();
+}
+
+void RoiEditor::ConnectPreviewSignals()
+{
+	connect(ui->preview, &RoiPreview::SelectRegion, this,
+		&RoiEditor::PreviewSelectRegion);
+	connect(ui->preview, &RoiPreview::DeselectRegions, this,
+		&RoiEditor::PreviewDeselectRegions);
+	connect(ui->preview, &RoiPreview::RegionEdited, this,
+		&RoiEditor::PreviewRegionEdited);
+	connect(ui->preview, &RoiPreview::CreateRegion, this,
+		&RoiEditor::PreviewCreateRegion);
+	connect(ui->preview, &RoiPreview::CenterEdited, this,
+		&RoiEditor::PreviewCenterEdited);
+	connect(ui->preview, &RoiPreview::RubberBandChanged, this,
+		&RoiEditor::PreviewRubberBandChanged);
 }
 
 void RoiEditor::CreateDisplay(bool recreate)
@@ -134,12 +152,15 @@ void RoiEditor::CreateDisplay(bool recreate)
 		QSize minimum = ui->preview->minimumSize();
 
 		delete ui->preview;
-		ui->preview = new OBSQTDisplay(ui->layoutWidget_2);
+		ui->preview = new RoiPreview(ui->layoutWidget_2);
 		ui->preview->setObjectName("preview");
 		ui->preview->setSizePolicy(policy);
 		ui->preview->setMinimumSize(minimum);
 
 		ui->previewLayout->insertWidget(idx, ui->preview);
+
+		/* The widget is a fresh instance: all wiring must be redone */
+		ConnectPreviewSignals();
 	}
 
 	/* Regions are edited in canvas space and mapped to the output
@@ -426,6 +447,9 @@ void RoiEditor::ItemSelected(QListWidgetItem *item, QListWidgetItem *)
 
 	/* Only set after loading so any signals to PropertiesChanged are no-ops */
 	currentItem = new_item;
+
+	/* Refresh selection highlight on the interactive preview */
+	UpdatePreview();
 }
 
 void RoiEditor::UpdatePreview()
@@ -466,6 +490,9 @@ void RoiEditor::UpdatePreview()
 
 	texBlockSize = blockSize;
 	texOpacity = ui->previewOpacity->value();
+
+	BuildOverlayRegions();
+
 	rebuild_texture = true;
 }
 
@@ -923,6 +950,198 @@ vector<obs_encoder_roi> RoiEditor::RegionsFromData(const string &uuid)
 }
 
 /*
+ * Interactive preview
+ */
+
+void RoiEditor::BuildOverlayRegions()
+{
+	std::vector<OverlayRegion> regions;
+
+	auto var = ui->sceneSelect->currentData();
+	if (var.isValid()) {
+		const string scene_uuid = var.toString().toStdString();
+		OBSSourceAutoRelease source =
+			obs_get_source_by_uuid(scene_uuid.c_str());
+
+		obs_video_info ovi = {};
+		obs_get_video_info(&ovi);
+
+		auto current = ui->roiList->currentItem();
+		int count = ui->roiList->count();
+
+		for (int idx = 0; idx < count; idx++) {
+			auto item = dynamic_cast<RoiListItem *>(
+				ui->roiList->item(idx));
+			if (!item)
+				continue;
+
+			RoiData data = item->data(ROIData).value<RoiData>();
+
+			OverlayRegion region;
+			region.id = data.id;
+			region.type = item->type();
+			region.selected = (item == current);
+
+			if (item->type() == RoiListItem::Manual) {
+				region.rect = QRectF(data.posX, data.posY,
+						     data.width, data.height);
+				region.movable = data.pin_item_id < 0;
+			} else if (item->type() == RoiListItem::SceneItem) {
+				if (source) {
+					OBSSceneItem si =
+						obs_scene_find_sceneitem_by_id(
+							obs_scene_from_source(
+								source),
+							data.scene_item_id);
+					if (si && obs_sceneitem_visible(si)) {
+						auto roi = GetItemROI(si, 0.0f);
+						region.rect = QRectF(
+							QPointF(roi.left,
+								roi.top),
+							QPointF(roi.right,
+								roi.bottom));
+					}
+				}
+			} else if (item->type() == RoiListItem::CenterFocus) {
+				region.hasCenter = true;
+				qreal cx = data.center_x >= 0
+						   ? data.center_x
+						   : ovi.base_width / 2.0;
+				qreal cy = data.center_y >= 0
+						   ? data.center_y
+						   : ovi.base_height / 2.0;
+				region.center = QPointF(cx, cy);
+			}
+
+			regions.push_back(region);
+		}
+	}
+
+	overlay_dpr = (float)ui->preview->devicePixelRatioF();
+
+	{
+		std::lock_guard<std::mutex> lock(overlay_mutex);
+		overlay_regions = regions;
+	}
+
+	ui->preview->SetOverlayRegions(std::move(regions));
+}
+
+RoiListItem *RoiEditor::FindListItemById(const QString &id)
+{
+	if (id.isEmpty())
+		return nullptr;
+
+	int count = ui->roiList->count();
+	for (int idx = 0; idx < count; idx++) {
+		auto item = dynamic_cast<RoiListItem *>(ui->roiList->item(idx));
+		if (!item)
+			continue;
+		if (item->data(ROIData).value<RoiData>().id == id)
+			return item;
+	}
+
+	return nullptr;
+}
+
+void RoiEditor::PreviewSelectRegion(const QString &id)
+{
+	auto item = FindListItemById(id);
+	if (item && item != ui->roiList->currentItem())
+		ui->roiList->setCurrentItem(item);
+}
+
+void RoiEditor::PreviewDeselectRegions()
+{
+	ui->roiList->setCurrentItem(nullptr);
+	UpdatePreview();
+}
+
+void RoiEditor::PreviewRegionEdited(const QString &id, const QRect &canvasRect,
+				    bool final)
+{
+	auto item = FindListItemById(id);
+	if (!item || item->type() != RoiListItem::Manual)
+		return;
+
+	RoiData data = item->data(ROIData).value<RoiData>();
+	data.posX = (uint32_t)std::max(canvasRect.x(), 0);
+	data.posY = (uint32_t)std::max(canvasRect.y(), 0);
+	data.width = (uint32_t)std::max(canvasRect.width(), 16);
+	data.height = (uint32_t)std::max(canvasRect.height(), 16);
+	item->setData(ROIData, QVariant::fromValue<RoiData>(data));
+
+	if (item == currentItem) {
+		QSignalBlocker b1(ui->roiPropPosX);
+		QSignalBlocker b2(ui->roiPropPosY);
+		QSignalBlocker b3(ui->roiPropSizeX);
+		QSignalBlocker b4(ui->roiPropSizeY);
+		ui->roiPropPosX->setValue(data.posX);
+		ui->roiPropPosY->setValue(data.posY);
+		ui->roiPropSizeX->setValue(data.width);
+		ui->roiPropSizeY->setValue(data.height);
+	}
+
+	RegionItemsToData();
+	UpdatePreview();
+	/* Only push to encoders when the gesture ends to avoid churning
+	 * encoder ROI maps (x264 rebuild cost) during a drag */
+	if (final)
+		UpdateEncoders();
+}
+
+void RoiEditor::PreviewCreateRegion(const QRect &canvasRect)
+{
+	auto item = new RoiListItem(RoiListItem::Manual);
+
+	RoiData roi = {};
+	roi.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	roi.type = RoiListItem::Manual;
+	roi.enabled = true;
+	roi.posX = (uint32_t)std::max(canvasRect.x(), 0);
+	roi.posY = (uint32_t)std::max(canvasRect.y(), 0);
+	roi.width = (uint32_t)std::max(canvasRect.width(), 16);
+	roi.height = (uint32_t)std::max(canvasRect.height(), 16);
+	item->setData(ROIData, QVariant::fromValue<RoiData>(roi));
+
+	ui->roiList->insertItem(0, item);
+	ui->roiList->setCurrentItem(item);
+
+	RefreshData();
+}
+
+void RoiEditor::PreviewCenterEdited(const QString &id,
+				    const QPoint &canvasPos, bool final)
+{
+	auto item = FindListItemById(id);
+	if (!item || item->type() != RoiListItem::CenterFocus)
+		return;
+
+	RoiData data = item->data(ROIData).value<RoiData>();
+	data.center_x = canvasPos.x();
+	data.center_y = canvasPos.y();
+	item->setData(ROIData, QVariant::fromValue<RoiData>(data));
+
+	if (item == currentItem) {
+		QSignalBlocker b1(ui->roiPropCenterPosX);
+		QSignalBlocker b2(ui->roiPropCenterPosY);
+		ui->roiPropCenterPosX->setValue(data.center_x);
+		ui->roiPropCenterPosY->setValue(data.center_y);
+	}
+
+	RegionItemsToData();
+	UpdatePreview();
+	if (final)
+		UpdateEncoders();
+}
+
+void RoiEditor::PreviewRubberBandChanged(const QRect &canvasRect)
+{
+	std::lock_guard<std::mutex> lock(overlay_mutex);
+	overlay_rubber = canvasRect;
+}
+
+/*
  * Public slots
  */
 
@@ -1330,6 +1549,128 @@ void RoiEditor::DrawPreview(void *data, uint32_t cx, uint32_t cy)
 		gs_matrix_pop();
 
 		gs_enable_framebuffer_srgb(previous);
+	}
+
+	/* Overlay pass: region outlines, resize handles, center markers and
+	 * the drag-create rubber band. Same canvas-space ortho/viewport, so
+	 * geometry maps 1:1; sizes are divided by the view scale to stay
+	 * screen-constant. */
+	{
+		std::lock_guard<std::mutex> lock(editor->overlay_mutex);
+
+		const bool haveOverlay = !editor->overlay_regions.empty() ||
+					 !editor->overlay_rubber.isNull();
+
+		if (haveOverlay && editor->rectFill) {
+			gs_effect_t *solid =
+				obs_get_base_effect(OBS_EFFECT_SOLID);
+			gs_technique_t *tech =
+				gs_effect_get_technique(solid, "Solid");
+			gs_eparam_t *colParam =
+				gs_effect_get_param_by_name(solid, "color");
+
+			const float dpr = editor->overlay_dpr > 0.0f
+						  ? editor->overlay_dpr
+						  : 1.0f;
+			const float t = 2.0f * dpr / scale;
+			const float hs = 4.0f * dpr / scale;
+
+			gs_blend_state_push();
+			gs_enable_blending(true);
+			gs_blend_function(GS_BLEND_SRCALPHA,
+					  GS_BLEND_INVSRCALPHA);
+
+			gs_technique_begin(tech);
+			gs_technique_begin_pass(tech, 0);
+			gs_load_vertexbuffer(editor->rectFill);
+
+			auto quad = [&](float x, float y, float w, float h,
+					const vec4 &col) {
+				gs_matrix_push();
+				gs_matrix_identity();
+				gs_matrix_translate3f(x, y, 0.0f);
+				gs_matrix_scale3f(w, h, 1.0f);
+				gs_effect_set_vec4(colParam, &col);
+				gs_draw(GS_TRISTRIP, 0, 0);
+				gs_matrix_pop();
+			};
+			auto outline = [&](const QRectF &r, const vec4 &col) {
+				const float x = (float)r.x();
+				const float y = (float)r.y();
+				const float w = (float)r.width();
+				const float h = (float)r.height();
+				quad(x, y, w, t, col);
+				quad(x, y + h - t, w, t, col);
+				quad(x, y + t, t, h - 2 * t, col);
+				quad(x + w - t, y + t, t, h - 2 * t, col);
+			};
+
+			vec4 colSel, colNorm, colRubber;
+			vec4_set(&colSel, 1.0f, 0.55f, 0.1f, 1.0f);
+			vec4_set(&colNorm, 1.0f, 1.0f, 1.0f, 0.55f);
+			vec4_set(&colRubber, 1.0f, 1.0f, 1.0f, 0.2f);
+
+			for (const OverlayRegion &region :
+			     editor->overlay_regions) {
+				const vec4 &col = region.selected ? colSel
+								  : colNorm;
+
+				if (!region.rect.isNull())
+					outline(region.rect, col);
+
+				if (region.selected && region.movable &&
+				    !region.rect.isNull()) {
+					const QRectF &r = region.rect;
+					const float xs[3] = {
+						(float)r.left(),
+						(float)(r.left() +
+							r.width() / 2),
+						(float)r.right()};
+					const float ys[3] = {
+						(float)r.top(),
+						(float)(r.top() +
+							r.height() / 2),
+						(float)r.bottom()};
+
+					for (int ix = 0; ix < 3; ix++) {
+						for (int iy = 0; iy < 3;
+						     iy++) {
+							if (ix == 1 && iy == 1)
+								continue;
+							quad(xs[ix] - hs,
+							     ys[iy] - hs,
+							     hs * 2, hs * 2,
+							     colSel);
+						}
+					}
+				}
+
+				if (region.hasCenter) {
+					const float cl = 12.0f * dpr / scale;
+					const float cx2 =
+						(float)region.center.x();
+					const float cy2 =
+						(float)region.center.y();
+					quad(cx2 - cl, cy2 - t / 2, cl * 2, t,
+					     col);
+					quad(cx2 - t / 2, cy2 - cl, t, cl * 2,
+					     col);
+				}
+			}
+
+			if (!editor->overlay_rubber.isNull()) {
+				QRectF r = editor->overlay_rubber;
+				quad((float)r.x(), (float)r.y(),
+				     (float)r.width(), (float)r.height(),
+				     colRubber);
+				outline(r, colSel);
+			}
+
+			gs_load_vertexbuffer(nullptr);
+			gs_technique_end_pass(tech);
+			gs_technique_end(tech);
+			gs_blend_state_pop();
+		}
 	}
 
 	gs_projection_pop();

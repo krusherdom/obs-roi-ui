@@ -2,6 +2,7 @@
 
 #include <mutex>
 
+#include "roi-preview.hpp"
 #include "ui_roi-editor.h"
 
 #include <obs.hpp>
@@ -94,6 +95,16 @@ private slots:
 	void PropertiesChanges();
 	void UpdatePreview();
 
+	/* Interactive preview handlers */
+	void PreviewSelectRegion(const QString &id);
+	void PreviewDeselectRegions();
+	void PreviewRegionEdited(const QString &id, const QRect &canvasRect,
+				 bool final);
+	void PreviewCreateRegion(const QRect &canvasRect);
+	void PreviewCenterEdited(const QString &id, const QPoint &canvasPos,
+				 bool final);
+	void PreviewRubberBandChanged(const QRect &canvasRect);
+
 	void RefreshData();
 	void RefreshSceneItems();
 
@@ -106,6 +117,9 @@ private:
 	std::vector<obs_encoder_roi> RegionsFromData(const std::string &uuid);
 	void MoveRoiItem(Direction direction);
 	void CreateDisplay(bool recreate = false);
+	void ConnectPreviewSignals();
+	void BuildOverlayRegions();
+	RoiListItem *FindListItemById(const QString &id);
 
 	void closeEvent(QCloseEvent *event) override;
 
@@ -128,6 +142,12 @@ private:
 	std::mutex preview_roi_mutex;
 	std::vector<obs_encoder_roi> preview_roi;
 	OBSWeakSourceAutoRelease previewSource;
+
+	// Interactive overlay (outlines/handles), shared with the draw callback
+	std::mutex overlay_mutex;
+	std::vector<OverlayRegion> overlay_regions;
+	QRect overlay_rubber;
+	float overlay_dpr = 1.0f;
 
 	bool debug_draw = false;
 	bool debug_draw_single = false;
