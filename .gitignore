@@ -4,6 +4,7 @@
 # Except for default project files
 !/.github
 !/assets
+!/installer
 !/build-aux
 !/cmake
 !/data

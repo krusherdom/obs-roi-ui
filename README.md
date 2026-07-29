@@ -1,45 +1,80 @@
-# OBS ROI / Encoder Output Preview
+# ROI Editor Plus — Encoder Region of Interest for OBS Studio
 #### A plugin for encoding nerds.
 
-This plugin adds two new features to OBS, accessible via the "Tools" menu:
-1. Region of Interest Editor
-2. Encoder Output Preview
+**ROI Editor Plus** is a maintained fork of [obs-roi-ui](https://github.com/derrod/obs-roi-ui)
+by Dennis Sädtler ([original forum resource](https://obsproject.com/forum/resources/encoder-region-of-interest-editor.1904/)),
+updated for OBS Studio 32.2+ and heavily extended. All credit for the original concept and
+implementation goes to him.
 
-## Region of Interest Editor
+The plugin adds two tools to OBS, accessible via the **Tools** menu:
+1. **ROI Editor** — tell the encoder which parts of the frame deserve more (or less) bitrate
+2. **Encoder Output Preview** — watch the actual encoded output without going live
+
+Requires **OBS Studio 32.2 or newer** (Windows x64).
+
+## ROI Editor
 
 ![screenshot](repo/screenshot.png)
 
-The ROI editor makes it possible to specify regions for the encoder to (de-)prioritise.
+Regions of interest tell a supported encoder to spend more bitrate where it matters (a webcam,
+gameplay center) and less where it doesn't (static overlays, borders).
 
-### Features
+### Region types
 
-- Per-Scene configuration
-- Scene Item Region
-    + Follows a scene item
-- Manual Region
-    + Manual size and position
-- "Center Focus" region
-    + Adds rectangular or radial ROI to center of screen, ideal for first-person games
+- **Manual Region** — draw it straight onto the preview: drag on empty space to create, drag the
+  body to move, drag the handles to resize (spinboxes remain for exact values). Optionally
+  **pin** it to a scene item so it follows with an offset.
+- **Scene Item Region** — follows a scene item automatically, live, mid-stream — including items
+  inside groups, and deactivating while the item is hidden.
+- **Center Focus** — rectangular or elliptical falloff around a configurable center point, with
+  independent X/Y radii (lockable) — ideal for first-person games.
+- **Image Mask** — a grayscale image drives the ROI: white = full priority, black = none, grays
+  scale in 25% steps. The file is watched and re-applied automatically when it changes, so masks
+  can be swapped on the fly by scripts or external tools.
 
-### Encoder Support
+### Editor features
 
-- NVIDIA NVENC
-- AMD AMF
-- Intel QSV
+- Live **priority heatmap** with stepped colors and a **block histogram** showing exactly how
+  many encoder blocks fall into each priority bucket (hover for counts)
+- **Per-region enable/disable hotkeys** (OBS Settings → Hotkeys) for on-the-fly toggling
+- **obs-websocket vendor API** (`obs-roi-ui` vendor: `get_regions`, `set_region_enabled`,
+  `toggle_region`, `get_status` + `region_enabled_changed` event) for Stream Deck and scripts
+- Per-scene configuration, custom region names, priority ordering
+- Output scaling supported (regions map from canvas to output resolution automatically)
+- Safety limit (default on) applying at most 250 regions — some encoders misbehave beyond 256
+
+### Encoder support
+
+- NVIDIA NVENC (H.264 / HEVC / AV1)
+- AMD AMF (H.264 / HEVC / AV1; negative priorities are ignored by AMF)
+- Intel QSV (H.264 / HEVC / AV1)
 - x264
 
 ## Encoder Output Preview
 
 ![screenshot](repo/screenshot_preview.png)
 
-The Encoder Output Preview makes it easily possible to check encoder settings without having to start a stream or recording.  
-This makes it the ideal companion to the ROI Editor, as the effect of changes on the encoded output can be observed in near real-time.
-
-### Features
+The Encoder Output Preview shows the encoded output of your streaming or recording encoder in
+near real-time, without going live — the ideal companion to the ROI editor.
 
 - Preview recording and streaming encoders, regardless of whether the outputs are active
-- Preview Source can be added to scenes, allowing it to be accessible via multiview and OBS projectors
-- Compatible with H.264, AV1, and HEVC
+- Preview Source can be added to scenes for multiview and projectors
+- Compatible with H.264, HEVC, and AV1
+
+## Installation
+
+**Installer (recommended):** download `obs-roi-ui-x.y.z-windows-x64-Installer.exe` from the
+[latest release](https://github.com/omegatron/obs-roi-ui/releases/latest) and run it — it finds
+your OBS Studio installation automatically.
+
+**Manual (zip):** close OBS, extract `obs-roi-ui-x.y.z-windows-x64.zip` into your OBS install
+folder (usually `C:\Program Files\obs-studio`), merging folders when asked.
+
+**Upgrading from the original plugin (1.1.1 or older):** the old DLL cannot load on OBS 32.2+
+(it links FFmpeg libraries OBS no longer ships). Installing this version over it replaces the
+file; if you ever see a "plugin load error" about `obs-roi-ui.dll` at startup, delete any stale
+copy in `C:\Program Files\obs-studio\obs-plugins\64bit\` and reinstall. Your existing regions
+are stored in your scene collection and carry over automatically.
 
 ## Testing ROI regions
 
@@ -66,3 +101,21 @@ To try the Image Mask region type, `assets/roi-test-mask-4k.png` is a soft white
 black: add a Mask region pointing at it and the heatmap shows the priority fading through the
 25% buckets. Overwrite the file with any edited version and the ROI re-applies automatically
 within about a second.
+
+## Reporting problems
+
+Please open an issue at <https://github.com/omegatron/obs-roi-ui/issues> and include:
+
+1. **Your OBS log** — in OBS: *Help → Log Files → Upload Current Log* (or attach the file from
+   `%APPDATA%\obs-studio\logs`). If OBS crashed, also attach the newest file from
+   `%APPDATA%\obs-studio\crashes`.
+2. **Steps to reproduce** — what you clicked/changed right before the problem.
+3. **Your encoder** (NVENC/AMF/QSV/x264 and codec) and OBS version.
+
+## Development notes
+
+This fork was developed with substantial AI assistance (Anthropic's Claude), with human review,
+direction, and hands-on testing of every feature. Bug reports are triaged the same way — the
+logs above genuinely get read.
+
+Licensed under the GNU GPL v2 (see LICENSE), same as the original.
