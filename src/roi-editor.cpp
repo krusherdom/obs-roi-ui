@@ -308,6 +308,111 @@ void RoiEditor::RefreshData()
 	UpdateEncoders();
 }
 
+static QString RegionDisplayName(obs_data_t *data)
+{
+	const char *name = obs_data_get_string(data, "name");
+	if (name && *name)
+		return QString::fromUtf8(name);
+
+	int type = (int)obs_data_get_int(data, "type");
+	if (type == RoiListItem::Manual) {
+		return QString(obs_module_text("ROI.Item.ManualRegion"))
+			.arg(obs_data_get_int(data, "width"))
+			.arg(obs_data_get_int(data, "height"))
+			.arg(obs_data_get_int(data, "x"))
+			.arg(obs_data_get_int(data, "y"));
+	} else if (type == RoiListItem::SceneItem) {
+		return QString(obs_module_text("ROI.Item.SceneItem"))
+			.arg(obs_data_get_string(data, "scene_item_name"))
+			.arg(obs_data_get_int(data, "scene_item_id"));
+	}
+	return obs_module_text("ROI.Item.CenterFocus");
+}
+
+void RoiEditor::RegisterRegionHotkeys()
+{
+	for (auto &scene : roi_data) {
+		for (obs_data_t *data : scene.second) {
+			const char *id = obs_data_get_string(data, "id");
+			if (!id || !*id || hotkeyPairs.count(id))
+				continue;
+
+			auto ctx = std::make_unique<HotkeyCtx>();
+			ctx->editor = this;
+			ctx->id = id;
+
+			const QString display = RegionDisplayName(data);
+			const QByteArray desc0 =
+				QString(obs_module_text("ROI.Hotkey.Enable"))
+					.arg(display)
+					.toUtf8();
+			const QByteArray desc1 =
+				QString(obs_module_text("ROI.Hotkey.Disable"))
+					.arg(display)
+					.toUtf8();
+			const std::string name0 = "roi_enable_" + ctx->id;
+			const std::string name1 = "roi_disable_" + ctx->id;
+
+			auto enableCb = [](void *param, obs_hotkey_pair_id,
+					   obs_hotkey_t *,
+					   bool pressed) -> bool {
+				auto ctx = static_cast<HotkeyCtx *>(param);
+				if (!pressed)
+					return false;
+				return ctx->editor->SetRegionEnabled(
+					QString::fromStdString(ctx->id), true);
+			};
+			auto disableCb = [](void *param, obs_hotkey_pair_id,
+					    obs_hotkey_t *,
+					    bool pressed) -> bool {
+				auto ctx = static_cast<HotkeyCtx *>(param);
+				if (!pressed)
+					return false;
+				return ctx->editor->SetRegionEnabled(
+					QString::fromStdString(ctx->id),
+					false);
+			};
+
+			obs_hotkey_pair_id pair =
+				obs_hotkey_pair_register_frontend(
+					name0.c_str(), desc0.constData(),
+					name1.c_str(), desc1.constData(),
+					enableCb, disableCb, ctx.get(),
+					ctx.get());
+			if (pair == OBS_INVALID_HOTKEY_PAIR_ID)
+				continue;
+
+			/* Restore bindings persisted with the region */
+			OBSDataArrayAutoRelease a0 =
+				obs_data_get_array(data, "hotkey_enable");
+			OBSDataArrayAutoRelease a1 =
+				obs_data_get_array(data, "hotkey_disable");
+			obs_hotkey_pair_load(pair, a0, a1);
+
+			hotkeyPairs.emplace(
+				ctx->id,
+				std::make_pair(pair, std::move(ctx)));
+		}
+	}
+}
+
+void RoiEditor::UnregisterRegionHotkey(const QString &id)
+{
+	auto it = hotkeyPairs.find(id.toStdString());
+	if (it == hotkeyPairs.end())
+		return;
+
+	obs_hotkey_pair_unregister(it->second.first);
+	hotkeyPairs.erase(it);
+}
+
+void RoiEditor::UnregisterRegionHotkeys()
+{
+	for (auto &pair : hotkeyPairs)
+		obs_hotkey_pair_unregister(pair.second.first);
+	hotkeyPairs.clear();
+}
+
 obs_data_t *RoiEditor::FindRegionById(const QString &id,
 				      std::string *scene_uuid)
 {
@@ -379,6 +484,7 @@ void RoiEditor::PropertiesChanges()
 	/* Start from the existing data so identity fields (id, name, type,
 	 * pinning) survive partial widget updates. */
 	RoiData data = item->data(ROIData).value<RoiData>();
+	const QString oldName = data.name;
 	data.name = ui->roiPropName->text();
 	data.priority = (float)ui->roiPropPrioritySlider->value() / 100.0f;
 	data.enabled = ui->roiPropEnabled->isChecked();
@@ -474,6 +580,28 @@ void RoiEditor::PropertiesChanges()
 	}
 
 	item->setData(ROIData, QVariant::fromValue<RoiData>(data));
+
+	/* Keep hotkey descriptions in sync with the region name */
+	if (oldName != data.name) {
+		auto it = hotkeyPairs.find(data.id.toStdString());
+		if (it != hotkeyPairs.end()) {
+			const QString display =
+				data.name.isEmpty()
+					? QStringLiteral("?")
+					: data.name;
+			const QByteArray desc0 =
+				QString(obs_module_text("ROI.Hotkey.Enable"))
+					.arg(display)
+					.toUtf8();
+			const QByteArray desc1 =
+				QString(obs_module_text("ROI.Hotkey.Disable"))
+					.arg(display)
+					.toUtf8();
+			obs_hotkey_pair_set_descriptions(it->second.first,
+							 desc0.constData(),
+							 desc1.constData());
+		}
+	}
 
 	RefreshData();
 }
@@ -1187,6 +1315,7 @@ void RoiEditor::PreviewCreateRegion(const QRect &canvasRect)
 	ui->roiList->setCurrentItem(item);
 
 	RefreshData();
+	RegisterRegionHotkeys();
 }
 
 void RoiEditor::PreviewCenterEdited(const QString &id,
@@ -1383,6 +1512,7 @@ void RoiEditor::AddRegionItem(int type)
 	ui->roiList->setCurrentItem(item);
 
 	RefreshData();
+	RegisterRegionHotkeys();
 }
 
 void RoiEditor::on_actionAddRoi_triggered()
@@ -1417,6 +1547,9 @@ void RoiEditor::on_actionRemoveRoi_triggered()
 
 	RoiListItem *item = currentItem;
 	currentItem = nullptr;
+
+	UnregisterRegionHotkey(
+		item->data(ROIData).value<RoiData>().id);
 	delete item;
 
 	RefreshData();
@@ -1834,6 +1967,7 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 	OBSDataAutoRelease scenes = obs_data_get_obj(obj, "scenes");
 	obs_data_item *item = obs_data_first(scenes);
 
+	UnregisterRegionHotkeys();
 	roi_data.clear();
 
 	while (item) {
@@ -1858,6 +1992,8 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 
 		obs_data_item_next(&item);
 	}
+
+	RegisterRegionHotkeys();
 }
 
 void RoiEditor::SaveRoisToOBSData(obs_data_t *obj) const
@@ -1867,8 +2003,31 @@ void RoiEditor::SaveRoisToOBSData(obs_data_t *obj) const
 	for (const auto &item : roi_data) {
 		obs_data_array_t *scene = obs_data_array_create();
 
-		for (const auto &roi : item.second)
+		for (const auto &roi : item.second) {
+			/* Persist hotkey bindings with the region */
+			auto it = hotkeyPairs.find(
+				obs_data_get_string(roi, "id"));
+			if (it != hotkeyPairs.end()) {
+				obs_data_array_t *a0 = nullptr;
+				obs_data_array_t *a1 = nullptr;
+				obs_hotkey_pair_save(it->second.first, &a0,
+						     &a1);
+				if (a0) {
+					obs_data_set_array(roi,
+							   "hotkey_enable",
+							   a0);
+					obs_data_array_release(a0);
+				}
+				if (a1) {
+					obs_data_set_array(roi,
+							   "hotkey_disable",
+							   a1);
+					obs_data_array_release(a1);
+				}
+			}
+
 			obs_data_array_push_back(scene, roi);
+		}
 
 		obs_data_set_array(scenes, item.first.c_str(), scene);
 		obs_data_array_release(scene);

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 
 #include "roi-preview.hpp"
 #include "ui_roi-editor.h"
@@ -79,6 +81,10 @@ public:
 	obs_data_t *FindRegionById(const QString &id,
 				   std::string *scene_uuid = nullptr);
 
+	/* Per-region enable/disable hotkey pairs, keyed by region id */
+	void RegisterRegionHotkeys();
+	void UnregisterRegionHotkeys();
+
 public slots:
 	void ShowHideDialog();
 	void UpdateEncoders();
@@ -120,6 +126,16 @@ private:
 	void ConnectPreviewSignals();
 	void BuildOverlayRegions();
 	RoiListItem *FindListItemById(const QString &id);
+
+	struct HotkeyCtx {
+		RoiEditor *editor;
+		std::string id;
+	};
+	void UnregisterRegionHotkey(const QString &id);
+	std::unordered_map<std::string,
+			   std::pair<obs_hotkey_pair_id,
+				     std::unique_ptr<HotkeyCtx>>>
+		hotkeyPairs;
 
 	void closeEvent(QCloseEvent *event) override;
 
