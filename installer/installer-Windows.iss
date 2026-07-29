@@ -40,17 +40,32 @@ Name: "{group}\{cm:ProgramOnTheWeb,{#MyAppName}}"; Filename: "{#MyAppURL}"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 [Code]
+const
+  TermsEnd = 'END OF TERMS AND CONDITIONS';
+
 procedure InitializeWizard();
 var
   GPLText: AnsiString;
+  LicenseText: String;
+  CutOff: Integer;
   Page: TOutputMsgMemoWizardPage;
 begin
   ExtractTemporaryFile('LICENSE');
   LoadStringFromFile(ExpandConstant('{tmp}\LICENSE'), GPLText);
+  LicenseText := String(GPLText);
+
+  // The GPL text ends with an appendix explaining how to apply the licence
+  // to your own programs, complete with unfilled placeholders. That is
+  // boilerplate for authors, not terms the user is agreeing to, so stop at
+  // the end of the terms themselves.
+  CutOff := Pos(TermsEnd, LicenseText);
+  if CutOff > 0 then
+    LicenseText := Copy(LicenseText, 1, CutOff + Length(TermsEnd) - 1);
+
   Page := CreateOutputMsgMemoPage(wpWelcome,
     'License Information', 'Please review the license terms before installing {#MyAppName}',
     'Press Page Down to see the rest of the agreement. Once you are aware of your rights, click Next to continue.',
-    String(GPLText)
+    LicenseText
   );
 end;
 

@@ -14,23 +14,34 @@ Requires **OBS Studio 32.2 or newer** (Windows x64).
 
 ## ROI Editor
 
-![screenshot](repo/screenshot.png)
+![ROI Editor tracking a scene item, with the priority heatmap and block histogram](repo/screenshot.png)
 
 Regions of interest tell a supported encoder to spend more bitrate where it matters (a webcam,
-gameplay center) and less where it doesn't (static overlays, borders).
+gameplay center) and less where it doesn't (static overlays, borders). The preview shows the
+resulting priority map, and the histogram underneath counts how many encoder blocks land in each
+priority band.
 
 ### Region types
 
 - **Manual Region** — draw it straight onto the preview: drag on empty space to create, drag the
   body to move, drag the handles to resize (spinboxes remain for exact values). Optionally
   **pin** it to a scene item so it follows with an offset.
+
+  ![Dragging a manual region with resize handles](repo/screenshot-editing.png)
+
 - **Scene Item Region** — follows a scene item automatically, live, mid-stream — including items
-  inside groups, and deactivating while the item is hidden.
+  inside groups, and deactivating while the item is hidden. (Shown in the screenshot above:
+  the region tracks a rotated media source, using its bounding box.)
 - **Center Focus** — rectangular or elliptical falloff around a configurable center point, with
   independent X/Y radii (lockable) — ideal for first-person games.
+
+  ![Center Focus region with circular shape and X/Y radii](repo/screenshot-centerfocus.png)
+
 - **Image Mask** — a grayscale image drives the ROI: white = full priority, black = none, grays
   scale in 25% steps. The file is watched and re-applied automatically when it changes, so masks
   can be swapped on the fly by scripts or external tools.
+
+  ![Image Mask region using a webcam silhouette mask](repo/screenshot-mask.png)
 
 ### Editor features
 
