@@ -827,12 +827,22 @@ void RoiEditor::UpdateHistogram(uint32_t blockSize)
 
 	for (auto it = preview_roi.rbegin(); it != preview_roi.rend(); ++it) {
 		const obs_encoder_roi &roi = *it;
-		const uint32_t left = std::min(roi.left / blockSize, blocks_w);
-		const uint32_t top = std::min(roi.top / blockSize, blocks_h);
+		/* Normalize defensively: an inverted rect (left > right)
+		 * would make std::fill run past the buffer end */
+		const uint32_t roi_left = std::min(roi.left, roi.right);
+		const uint32_t roi_right = std::max(roi.left, roi.right);
+		const uint32_t roi_top = std::min(roi.top, roi.bottom);
+		const uint32_t roi_bottom = std::max(roi.top, roi.bottom);
+
+		const uint32_t left = std::min(roi_left / blockSize, blocks_w);
+		const uint32_t top = std::min(roi_top / blockSize, blocks_h);
 		const uint32_t right = std::min(
-			(roi.right + blockSize - 1) / blockSize, blocks_w);
+			(roi_right + blockSize - 1) / blockSize, blocks_w);
 		const uint32_t bottom = std::min(
-			(roi.bottom + blockSize - 1) / blockSize, blocks_h);
+			(roi_bottom + blockSize - 1) / blockSize, blocks_h);
+
+		if (left >= right || top >= bottom)
+			continue;
 
 		const int8_t bucket = (int8_t)RoiPriorityBucket(roi.priority);
 
@@ -1032,13 +1042,27 @@ static void BuildInnerRegions(vector<obs_encoder_roi> &rois, float priority,
 
 				// Avoid overlapping/duplicate regions
 				if (y_off != prev_y_off) {
+					/* Clamp like the non-circle branch:
+					 * an off-center circle can extend past
+					 * the canvas edges and the unsigned
+					 * cast would wrap around. */
 					obs_encoder_roi roi = {
-						(uint32_t)(middle_y - y_off),
-						(uint32_t)(middle_y + y_off),
-						(uint32_t)(middle_x -
-							   x_off * aspect),
-						(uint32_t)(middle_x +
-							   x_off * aspect),
+						(uint32_t)std::clamp(
+							middle_y - y_off, 0,
+							16384),
+						(uint32_t)std::clamp(
+							middle_y + y_off, 0,
+							16384),
+						(uint32_t)std::clamp(
+							(int32_t)(middle_x -
+								  x_off *
+									  aspect),
+							0, 16384),
+						(uint32_t)std::clamp(
+							(int32_t)(middle_x +
+								  x_off *
+									  aspect),
+							0, 16384),
 						region_priority};
 					rois.push_back(roi);
 					prev_y_off = y_off;
