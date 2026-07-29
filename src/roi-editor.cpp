@@ -16,9 +16,13 @@
 #include <util/profiler.hpp>
 
 #include <QAction>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QImage>
 #include <QMainWindow>
 #include <QObject>
 #include <QMenu>
+#include <QTimer>
 #include <QUuid>
 
 using namespace std;
@@ -110,12 +114,64 @@ RoiEditor::RoiEditor(QWidget *parent)
 		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropRadiusInnerSb, &QSpinBox::valueChanged, this,
 		&RoiEditor::PropertiesChanges);
+	connect(ui->roiPropRadiusInnerYSb, &QSpinBox::valueChanged, this,
+		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropRadiusOuterSb, &QSpinBox::valueChanged, this,
 		&RoiEditor::PropertiesChanges);
-	connect(ui->roiPropRadiusOuterAspect, &QCheckBox::checkStateChanged, this,
+	connect(ui->roiPropRadiusOuterYSb, &QSpinBox::valueChanged, this,
 		&RoiEditor::PropertiesChanges);
-	connect(ui->roiPropRadiusInnerAspect, &QCheckBox::checkStateChanged, this,
+	connect(ui->roiPropRadiusInnerLock, &QToolButton::toggled, this,
 		&RoiEditor::PropertiesChanges);
+	connect(ui->roiPropRadiusOuterLock, &QToolButton::toggled, this,
+		&RoiEditor::PropertiesChanges);
+
+	/* Locked radii keep X and Y in sync while editing */
+	auto syncRadius = [this](QSpinBox *from, QSpinBox *to,
+				 QToolButton *lock) {
+		connect(from, &QSpinBox::valueChanged, this,
+			[to, lock](int value) {
+				if (!lock->isChecked())
+					return;
+				QSignalBlocker blocker(to);
+				to->setValue(value);
+			});
+	};
+	syncRadius(ui->roiPropRadiusInnerSb, ui->roiPropRadiusInnerYSb,
+		   ui->roiPropRadiusInnerLock);
+	syncRadius(ui->roiPropRadiusInnerYSb, ui->roiPropRadiusInnerSb,
+		   ui->roiPropRadiusInnerLock);
+	syncRadius(ui->roiPropRadiusOuterSb, ui->roiPropRadiusOuterYSb,
+		   ui->roiPropRadiusOuterLock);
+	syncRadius(ui->roiPropRadiusOuterYSb, ui->roiPropRadiusOuterSb,
+		   ui->roiPropRadiusOuterLock);
+
+	/* Mask region widgets */
+	connect(ui->roiPropMaskPath, &QLineEdit::editingFinished, this,
+		&RoiEditor::PropertiesChanges);
+	connect(ui->roiPropMaskBrowse, &QPushButton::clicked, this, [this]() {
+		QString path = QFileDialog::getOpenFileName(
+			this, obs_module_text("ROI.Property.Mask.Browse"),
+			ui->roiPropMaskPath->text(),
+			"Images (*.png *.jpg *.jpeg *.bmp *.webp)");
+		if (path.isEmpty())
+			return;
+		ui->roiPropMaskPath->setText(path);
+		PropertiesChanges();
+	});
+
+	/* Mask file auto-reload: re-apply when the image is overwritten so
+	 * masks can be switched near-realtime by external tools */
+	connect(&maskWatcher, &QFileSystemWatcher::fileChanged, this,
+		[this](const QString &path) {
+			maskCache.erase(path.toStdString());
+			/* Debounce: writers often replace files in several
+			 * steps, and the path may briefly not exist */
+			QTimer::singleShot(200, this, [this]() {
+				UpdateMaskWatcher();
+				UpdatePreview();
+				UpdateEncoders();
+			});
+		});
 	connect(ui->roiPropManualSmoothingSteps, &QSpinBox::valueChanged, this,
 		&RoiEditor::PropertiesChanges);
 	connect(ui->roiPropManualSmoothing, &QComboBox::currentIndexChanged,
@@ -307,8 +363,33 @@ void RoiEditor::SceneSelectionChanged()
 void RoiEditor::RefreshData()
 {
 	RegionItemsToData();
+	UpdateMaskWatcher();
 	UpdatePreview();
 	UpdateEncoders();
+}
+
+void RoiEditor::UpdateMaskWatcher()
+{
+	const QStringList old = maskWatcher.files();
+	if (!old.isEmpty())
+		maskWatcher.removePaths(old);
+
+	QStringList paths;
+	for (auto &scene : roi_data) {
+		for (obs_data_t *data : scene.second) {
+			if ((int)obs_data_get_int(data, "type") !=
+			    RoiListItem::Mask)
+				continue;
+			const char *path =
+				obs_data_get_string(data, "mask_path");
+			if (path && *path && QFileInfo::exists(path))
+				paths << QString::fromUtf8(path);
+		}
+	}
+
+	paths.removeDuplicates();
+	if (!paths.isEmpty())
+		maskWatcher.addPaths(paths);
 }
 
 obs_data_array_t *RoiEditor::EnumRegionsData(const char *scene_uuid)
@@ -386,6 +467,11 @@ static QString RegionDisplayName(obs_data_t *data)
 		return QString(obs_module_text("ROI.Item.SceneItem"))
 			.arg(obs_data_get_string(data, "scene_item_name"))
 			.arg(obs_data_get_int(data, "scene_item_id"));
+	} else if (type == RoiListItem::Mask) {
+		return QString(obs_module_text("ROI.Item.Mask"))
+			.arg(QFileInfo(QString::fromUtf8(obs_data_get_string(
+					       data, "mask_path")))
+				     .fileName());
 	}
 	return obs_module_text("ROI.Item.CenterFocus");
 }
@@ -635,10 +721,12 @@ void RoiEditor::PropertiesChanges()
 			data.posY = ui->roiPropPosY->value();
 		}
 	} else if (item->type() == RoiListItem::CenterFocus) {
-		data.inner_radius = ui->roiPropRadiusInnerSb->value();
-		data.inner_aspect = ui->roiPropRadiusInnerAspect->isChecked();
-		data.outer_radius = ui->roiPropRadiusOuterSb->value();
-		data.outer_aspect = ui->roiPropRadiusOuterAspect->isChecked();
+		data.inner_radius_x = ui->roiPropRadiusInnerSb->value();
+		data.inner_radius_y = ui->roiPropRadiusInnerYSb->value();
+		data.inner_lock = ui->roiPropRadiusInnerLock->isChecked();
+		data.outer_radius_x = ui->roiPropRadiusOuterSb->value();
+		data.outer_radius_y = ui->roiPropRadiusOuterYSb->value();
+		data.outer_lock = ui->roiPropRadiusOuterLock->isChecked();
 		data.inner_circle = ui->roiPropRadiusInnerCircle->isChecked();
 		data.inner_steps = ui->roiPropStepsInnerSb->value();
 		data.outer_steps = ui->roiPropStepsOuterSb->value();
@@ -646,6 +734,8 @@ void RoiEditor::PropertiesChanges()
 			(float)ui->roiPropOuterPrioritySlider->value() / 100.0f;
 		data.center_x = ui->roiPropCenterPosX->value();
 		data.center_y = ui->roiPropCenterPosY->value();
+	} else if (item->type() == RoiListItem::Mask) {
+		data.mask_path = ui->roiPropMaskPath->text();
 	}
 
 	item->setData(ROIData, QVariant::fromValue<RoiData>(data));
@@ -744,15 +834,33 @@ void RoiEditor::ItemSelected(QListWidgetItem *item, QListWidgetItem *)
 
 		ui->roiPropOuterPrioritySlider->setValue(
 			(int)(100 * data.outer_priority));
-		ui->roiPropRadiusInnerSb->setValue(data.inner_radius);
-		ui->roiPropRadiusInnerAspect->setChecked(data.inner_aspect);
+		ui->roiPropRadiusInnerLock->setChecked(data.inner_lock);
+		ui->roiPropRadiusOuterLock->setChecked(data.outer_lock);
+		{
+			/* Block the lock-sync lambdas while populating */
+			QSignalBlocker b1(ui->roiPropRadiusInnerSb);
+			QSignalBlocker b2(ui->roiPropRadiusInnerYSb);
+			QSignalBlocker b3(ui->roiPropRadiusOuterSb);
+			QSignalBlocker b4(ui->roiPropRadiusOuterYSb);
+			ui->roiPropRadiusInnerSb->setValue(
+				data.inner_radius_x);
+			ui->roiPropRadiusInnerYSb->setValue(
+				data.inner_radius_y);
+			ui->roiPropRadiusOuterSb->setValue(
+				data.outer_radius_x);
+			ui->roiPropRadiusOuterYSb->setValue(
+				data.outer_radius_y);
+		}
 		ui->roiPropRadiusInnerCircle->setChecked(data.inner_circle);
-		ui->roiPropRadiusOuterSb->setValue(data.outer_radius);
-		ui->roiPropRadiusOuterAspect->setChecked(data.outer_aspect);
 		ui->roiPropStepsInnerSb->setValue(data.inner_steps);
 		ui->roiPropStepsOuterSb->setValue(data.outer_steps);
 		ui->roiPropCenterPosX->setValue(data.center_x);
 		ui->roiPropCenterPosY->setValue(data.center_y);
+	} else if (item->type() == RoiListItem::Mask) {
+		ui->roiPropertiesStack->setCurrentWidget(
+			ui->roiMaskPropertiesGroupBox);
+
+		ui->roiPropMaskPath->setText(data.mask_path);
 	}
 
 	/* Only set after loading so any signals to PropertiesChanged are no-ops */
@@ -947,16 +1055,20 @@ void RoiEditor::RegionItemsToData()
 			obs_data_set_int(data, "smoothing_type",
 					 roi.smoothing_type);
 		} else if (item->type() == RoiListItem::CenterFocus) {
-			obs_data_set_int(data, "center_radius_inner",
-					 roi.inner_radius);
-			obs_data_set_int(data, "center_radius_outer",
-					 roi.outer_radius);
-			obs_data_set_bool(data, "center_aspect_inner",
-					  roi.inner_aspect);
+			obs_data_set_int(data, "center_radius_inner_x",
+					 roi.inner_radius_x);
+			obs_data_set_int(data, "center_radius_inner_y",
+					 roi.inner_radius_y);
+			obs_data_set_int(data, "center_radius_outer_x",
+					 roi.outer_radius_x);
+			obs_data_set_int(data, "center_radius_outer_y",
+					 roi.outer_radius_y);
+			obs_data_set_bool(data, "center_lock_inner",
+					  roi.inner_lock);
+			obs_data_set_bool(data, "center_lock_outer",
+					  roi.outer_lock);
 			obs_data_set_bool(data, "center_circle",
 					  roi.inner_circle);
-			obs_data_set_bool(data, "center_aspect_outer",
-					  roi.outer_aspect);
 			obs_data_set_int(data, "center_steps_inner",
 					 roi.inner_steps);
 			obs_data_set_int(data, "center_steps_outer",
@@ -965,6 +1077,10 @@ void RoiEditor::RegionItemsToData()
 					    roi.outer_priority);
 			obs_data_set_int(data, "center_x", roi.center_x);
 			obs_data_set_int(data, "center_y", roi.center_y);
+		} else if (item->type() == RoiListItem::Mask) {
+			obs_data_set_string(
+				data, "mask_path",
+				roi.mask_path.toUtf8().constData());
 		}
 
 		roi_data[scene_uuid].emplace_back(data);
@@ -973,14 +1089,19 @@ void RoiEditor::RegionItemsToData()
 
 static constexpr int32_t kMinBlockSize = 16; // Use H.264 as a baseline
 
+/* radius is the Y radius; x_scale stretches the X radius relative to it
+ * (radius_x = radius * x_scale) for both the rectangular and elliptical
+ * shapes. */
 static void BuildInnerRegions(vector<obs_encoder_roi> &rois, float priority,
-			      int64_t steps, int64_t radius,
-			      bool correct_aspect, int32_t center_x,
-			      int32_t center_y, bool circle_inner,
-			      uint32_t width, uint32_t height)
+			      int64_t steps, int64_t radius, double x_scale,
+			      int32_t center_x, int32_t center_y,
+			      bool circle_inner, uint32_t width,
+			      uint32_t height)
 {
-	if (!radius || height < radius || width < radius ||
-	    radius < kMinBlockSize / 2 || priority == 0.0 || !steps)
+	if (!radius || height < radius ||
+	    width < (int64_t)((double)radius * x_scale) ||
+	    radius < kMinBlockSize / 2 || x_scale <= 0.0 || priority == 0.0 ||
+	    !steps)
 		return;
 	int32_t interval = radius / steps;
 
@@ -997,9 +1118,7 @@ static void BuildInnerRegions(vector<obs_encoder_roi> &rois, float priority,
 	}
 
 	double priority_interval = priority / (double)steps;
-	double aspect = 1.0;
-	if (correct_aspect)
-		aspect = (double)width / (double)height;
+	const double aspect = x_scale;
 
 	int32_t middle_x = center_x >= 0 ? center_x : width / 2;
 	int32_t middle_y = center_y >= 0 ? center_y : height / 2;
@@ -1074,13 +1193,15 @@ static void BuildInnerRegions(vector<obs_encoder_roi> &rois, float priority,
 	}
 }
 
+/* radius is the Y radius; x_scale stretches the X radius relative to it. */
 static void BuildOuterRegions(vector<obs_encoder_roi> &rois, float priority,
-			      int64_t steps, int64_t radius,
-			      bool correct_aspect, uint32_t width,
-			      uint32_t height)
+			      int64_t steps, int64_t radius, double x_scale,
+			      uint32_t width, uint32_t height)
 {
-	if (!radius || height / 2 < radius || width / 2 < radius ||
-	    radius < kMinBlockSize || priority == 0.0 || !steps)
+	if (!radius || height / 2 < radius ||
+	    width / 2 < (int64_t)((double)radius * x_scale) ||
+	    radius < kMinBlockSize || x_scale <= 0.0 || priority == 0.0 ||
+	    !steps)
 		return;
 
 	int64_t interval = radius / steps;
@@ -1098,9 +1219,7 @@ static void BuildOuterRegions(vector<obs_encoder_roi> &rois, float priority,
 	}
 
 	double priority_interval = priority / (double)steps;
-	double aspect = 1.0;
-	if (correct_aspect)
-		aspect = (double)width / (double)height;
+	const double aspect = x_scale;
 
 	/* Add neutral baseline */
 	obs_encoder_roi neutral = {(uint32_t)radius,
@@ -1129,11 +1248,11 @@ static void BuildOuterRegions(vector<obs_encoder_roi> &rois, float priority,
 static void BuildCenterFocusROI(vector<obs_encoder_roi> &rois, obs_data_t *data,
 				uint32_t width, uint32_t height)
 {
-	int64_t inner_radius = obs_data_get_int(data, "center_radius_inner");
-	bool aspect_inner = obs_data_get_bool(data, "center_aspect_inner");
+	int64_t inner_rx = obs_data_get_int(data, "center_radius_inner_x");
+	int64_t inner_ry = obs_data_get_int(data, "center_radius_inner_y");
 	bool circle_inner = obs_data_get_bool(data, "center_circle");
-	int64_t outer_radius = obs_data_get_int(data, "center_radius_outer");
-	bool aspect_outer = obs_data_get_bool(data, "center_aspect_outer");
+	int64_t outer_rx = obs_data_get_int(data, "center_radius_outer_x");
+	int64_t outer_ry = obs_data_get_int(data, "center_radius_outer_y");
 	int64_t steps_inner = obs_data_get_int(data, "center_steps_inner");
 	int64_t steps_outer = obs_data_get_int(data, "center_steps_outer");
 	int32_t center_x = obs_data_get_int(data, "center_x");
@@ -1142,12 +1261,148 @@ static void BuildCenterFocusROI(vector<obs_encoder_roi> &rois, obs_data_t *data,
 		obs_data_get_double(data, "center_priority_outer");
 	double priority = obs_data_get_double(data, "priority");
 
+	const double inner_scale =
+		inner_ry > 0 ? (double)inner_rx / (double)inner_ry : 0.0;
+	const double outer_scale =
+		outer_ry > 0 ? (double)outer_rx / (double)outer_ry : 0.0;
+
 	/* Inner regions (if any) */
-	BuildInnerRegions(rois, priority, steps_inner, inner_radius,
-			  aspect_inner, center_x, center_y, circle_inner, width,
-			  height);
-	BuildOuterRegions(rois, priority_outer, steps_outer, outer_radius,
-			  aspect_outer, width, height);
+	BuildInnerRegions(rois, priority, steps_inner, inner_ry, inner_scale,
+			  center_x, center_y, circle_inner, width, height);
+	BuildOuterRegions(rois, priority_outer, steps_outer, outer_ry,
+			  outer_scale, width, height);
+}
+
+/*
+ * Mask regions
+ */
+
+const RoiEditor::MaskCache *RoiEditor::GetMaskCache(const QString &path,
+						    uint32_t blocks_w,
+						    uint32_t blocks_h)
+{
+	if (path.isEmpty())
+		return nullptr;
+
+	const std::string key = path.toStdString();
+
+	QFileInfo info(path);
+	if (!info.exists()) {
+		maskCache.erase(key);
+		return nullptr;
+	}
+
+	auto it = maskCache.find(key);
+	if (it != maskCache.end() && it->second.mtime == info.lastModified() &&
+	    it->second.blocks_w == blocks_w && it->second.blocks_h == blocks_h)
+		return &it->second;
+
+	QImage img(path);
+	if (img.isNull()) {
+		maskCache.erase(key);
+		return nullptr;
+	}
+
+	img = img.convertToFormat(QImage::Format_Grayscale8)
+		      .scaled(blocks_w, blocks_h, Qt::IgnoreAspectRatio,
+			      Qt::SmoothTransformation);
+
+	MaskCache cache;
+	cache.mtime = info.lastModified();
+	cache.blocks_w = blocks_w;
+	cache.blocks_h = blocks_h;
+	cache.luma.resize((size_t)blocks_w * blocks_h);
+	for (uint32_t y = 0; y < blocks_h; y++) {
+		memcpy(cache.luma.data() + (size_t)y * blocks_w,
+		       img.constScanLine(y), blocks_w);
+	}
+
+	auto res = maskCache.insert_or_assign(key, std::move(cache));
+	return &res.first->second;
+}
+
+/* Turn a grayscale mask image into ROI rects: luminance scales the region's
+ * priority per 16px block, quantized to 25% steps (the histogram buckets) so
+ * neighbouring blocks merge into few rects. Greedy decomposition: horizontal
+ * runs of equal level, merged with the identical run in the row above. */
+void RoiEditor::ExpandMaskRegion(obs_data_t *data,
+				 std::vector<obs_encoder_roi> &regions)
+{
+	const float priority = (float)obs_data_get_double(data, "priority");
+	if (priority == 0.0f)
+		return;
+
+	obs_video_info ovi = {};
+	obs_get_video_info(&ovi);
+	if (!ovi.base_width || !ovi.base_height)
+		return;
+
+	const uint32_t bw =
+		(ovi.base_width + kMinBlockSize - 1) / kMinBlockSize;
+	const uint32_t bh =
+		(ovi.base_height + kMinBlockSize - 1) / kMinBlockSize;
+
+	const MaskCache *mask = GetMaskCache(
+		QString::fromUtf8(obs_data_get_string(data, "mask_path")), bw,
+		bh);
+	if (!mask)
+		return;
+
+	std::vector<int8_t> level((size_t)bw * bh);
+	for (size_t i = 0; i < level.size(); i++) {
+		const float p = priority * (float)mask->luma[i] / 255.0f;
+		level[i] = (int8_t)std::lround(p / 0.25f); /* -4..4 */
+	}
+
+	struct OpenRect {
+		uint32_t left, right, top;
+		int8_t lv;
+	};
+	std::vector<OpenRect> open, next;
+
+	auto flush = [&](const OpenRect &rect, uint32_t bottom_row) {
+		regions.push_back({rect.top * kMinBlockSize,
+				   bottom_row * kMinBlockSize,
+				   rect.left * kMinBlockSize,
+				   rect.right * kMinBlockSize,
+				   (float)rect.lv * 0.25f});
+	};
+
+	for (uint32_t y = 0; y <= bh; y++) {
+		next.clear();
+
+		if (y < bh) {
+			const int8_t *row = level.data() + (size_t)y * bw;
+			uint32_t x = 0;
+			while (x < bw) {
+				if (!row[x]) {
+					x++;
+					continue;
+				}
+				const uint32_t start = x;
+				const int8_t lv = row[x];
+				while (x < bw && row[x] == lv)
+					x++;
+				next.push_back({start, x, y, lv});
+			}
+		}
+
+		for (const OpenRect &o : open) {
+			bool merged = false;
+			for (OpenRect &n : next) {
+				if (n.top == y && n.left == o.left &&
+				    n.right == o.right && n.lv == o.lv) {
+					n.top = o.top; /* extend downwards */
+					merged = true;
+					break;
+				}
+			}
+			if (!merged)
+				flush(o, y);
+		}
+
+		open = next;
+	}
 }
 
 /* True for region types that must be re-evaluated against the live scene
@@ -1204,6 +1459,8 @@ static void ExpandStaticRegion(obs_data_t *data, obs_source_t *source,
 		uint32_t cx = obs_source_get_width(source);
 		uint32_t cy = obs_source_get_height(source);
 		BuildCenterFocusROI(regions, data, cx, cy);
+	} else if (type == RoiListItem::Mask) {
+		roi_edit->ExpandMaskRegion(data, regions);
 	}
 }
 
@@ -1642,6 +1899,24 @@ void RoiEditor::AddRegionItem(int type)
 	roi.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	roi.type = type;
 	roi.enabled = true;
+
+	/* Sensible starting geometry */
+	obs_video_info ovi = {};
+	obs_get_video_info(&ovi);
+	if (type == RoiListItem::Manual) {
+		roi.width = 250;
+		roi.height = 250;
+		roi.posX = ovi.base_width > 250 ? (ovi.base_width - 250) / 2
+						: 0;
+		roi.posY = ovi.base_height > 250 ? (ovi.base_height - 250) / 2
+						 : 0;
+	} else if (type == RoiListItem::CenterFocus) {
+		roi.inner_radius_x = 300;
+		roi.inner_radius_y = 300;
+		roi.inner_steps = 1;
+		roi.outer_steps = 1;
+	}
+
 	item->setData(ROIData, QVariant::fromValue<RoiData>(roi));
 
 	ui->roiList->insertItem(0, item);
@@ -1661,6 +1936,8 @@ void RoiEditor::on_actionAddRoi_triggered()
 		new QAction(obs_module_text("ROI.AddMenu.Manual"), this);
 	QAction *addCenterRoi =
 		new QAction(obs_module_text("ROI.AddMenu.CenterFocus"), this);
+	QAction *addMaskRoi =
+		new QAction(obs_module_text("ROI.AddMenu.Mask"), this);
 
 	connect(addSceneItemRoi, &QAction::triggered,
 		[this] { AddRegionItem(RoiListItem::SceneItem); });
@@ -1668,10 +1945,13 @@ void RoiEditor::on_actionAddRoi_triggered()
 		[this] { AddRegionItem(RoiListItem::Manual); });
 	connect(addCenterRoi, &QAction::triggered,
 		[this] { AddRegionItem(RoiListItem::CenterFocus); });
+	connect(addMaskRoi, &QAction::triggered,
+		[this] { AddRegionItem(RoiListItem::Mask); });
 
 	popup.insertAction(nullptr, addSceneItemRoi);
 	popup.insertAction(addSceneItemRoi, addManualRoi);
 	popup.insertAction(addManualRoi, addCenterRoi);
+	popup.insertAction(addCenterRoi, addMaskRoi);
 
 	popup.exec(QCursor::pos());
 }
@@ -2140,6 +2420,47 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 				obs_data_set_string(roi, "id",
 						    id.toUtf8().constData());
 			}
+
+			/* Migrate pre-X/Y Center Focus radii: old model was
+			 * a single (Y) radius with an optional stretch by the
+			 * canvas aspect ratio on X */
+			if (obs_data_get_int(roi, "type") ==
+				    RoiListItem::CenterFocus &&
+			    !obs_data_has_user_value(roi,
+						     "center_radius_inner_x")) {
+				obs_video_info ovi = {};
+				obs_get_video_info(&ovi);
+				const double aspect =
+					ovi.base_height
+						? (double)ovi.base_width /
+							  ovi.base_height
+						: 1.0;
+
+				int64_t iy = obs_data_get_int(
+					roi, "center_radius_inner");
+				bool ia = obs_data_get_bool(
+					roi, "center_aspect_inner");
+				obs_data_set_int(roi, "center_radius_inner_y",
+						 iy);
+				obs_data_set_int(
+					roi, "center_radius_inner_x",
+					ia ? (int64_t)(iy * aspect) : iy);
+				obs_data_set_bool(roi, "center_lock_inner",
+						  !ia);
+
+				int64_t oy = obs_data_get_int(
+					roi, "center_radius_outer");
+				bool oa = obs_data_get_bool(
+					roi, "center_aspect_outer");
+				obs_data_set_int(roi, "center_radius_outer_y",
+						 oy);
+				obs_data_set_int(
+					roi, "center_radius_outer_x",
+					oa ? (int64_t)(oy * aspect) : oy);
+				obs_data_set_bool(roi, "center_lock_outer",
+						  !oa);
+			}
+
 			roi_data[uuid].emplace_back(std::move(roi));
 		}
 
@@ -2147,6 +2468,7 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 	}
 
 	RegisterRegionHotkeys();
+	UpdateMaskWatcher();
 }
 
 void RoiEditor::SaveRoisToOBSData(obs_data_t *obj) const
@@ -2220,15 +2542,24 @@ RoiData RoiData::fromObsData(obs_data_t *obj)
 	data.posY = obs_data_get_int(obj, "y");
 	data.width = obs_data_get_int(obj, "width");
 	data.height = obs_data_get_int(obj, "height");
-	data.inner_radius = obs_data_get_int(obj, "center_radius_inner");
+	data.inner_radius_x = obs_data_get_int(obj, "center_radius_inner_x");
+	data.inner_radius_y = obs_data_get_int(obj, "center_radius_inner_y");
 	data.inner_steps = obs_data_get_int(obj, "center_steps_inner");
-	data.inner_aspect = obs_data_get_bool(obj, "center_aspect_inner");
+	data.inner_lock = obs_data_has_user_value(obj, "center_lock_inner")
+				  ? obs_data_get_bool(obj,
+						      "center_lock_inner")
+				  : true;
+	data.outer_lock = obs_data_has_user_value(obj, "center_lock_outer")
+				  ? obs_data_get_bool(obj,
+						      "center_lock_outer")
+				  : true;
 	data.inner_circle = obs_data_get_bool(obj, "center_circle");
-	data.outer_radius = obs_data_get_int(obj, "center_radius_outer");
+	data.outer_radius_x = obs_data_get_int(obj, "center_radius_outer_x");
+	data.outer_radius_y = obs_data_get_int(obj, "center_radius_outer_y");
 	data.outer_steps = obs_data_get_int(obj, "center_steps_outer");
 	data.outer_priority =
 		(float)obs_data_get_double(obj, "center_priority_outer");
-	data.outer_aspect = obs_data_get_bool(obj, "center_aspect_outer");
+	data.mask_path = obs_data_get_string(obj, "mask_path");
 	data.smoothing_steps = obs_data_get_int(obj, "smoothing_steps");
 	data.smoothing_type = obs_data_get_int(obj, "smoothing_type");
 	data.smoothing_priority =
@@ -2296,6 +2627,12 @@ void RoiListItem::setData(int role, const QVariant &value)
 		desc += QString(obs_module_text("ROI.Item.SceneItem"))
 				.arg(roi.scene_item_name)
 				.arg(roi.scene_item_id);
+	} else if (type() == Mask) {
+		desc += QString(obs_module_text("ROI.Item.Mask"))
+				.arg(QFileInfo(roi.mask_path).fileName());
+		if (!roi.mask_path.isEmpty() &&
+		    !QFileInfo::exists(roi.mask_path))
+			desc += obs_module_text("ROI.Item.MaskMissing");
 	} else {
 		desc += obs_module_text("ROI.Item.CenterFocus");
 	}

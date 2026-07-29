@@ -61,3 +61,8 @@ becomes clearly visible in the encoded output.
 
 Note the spinner is baked into the video, so it tests fixed regions; to test item tracking or
 pinning, put the spinner clip in its own scaled-down source and move that around.
+
+To try the Image Mask region type, `assets/roi-test-mask-4k.png` is a soft white ellipse on
+black: add a Mask region pointing at it and the heatmap shows the priority fading through the
+25% buckets. Overwrite the file with any edited version and the ROI re-applies automatically
+within about a second.

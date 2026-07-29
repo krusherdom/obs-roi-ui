@@ -4,6 +4,9 @@
 #include <mutex>
 #include <unordered_map>
 
+#include <QDateTime>
+#include <QFileSystemWatcher>
+
 #include "roi-histogram.hpp"
 #include "roi-preview.hpp"
 #include "ui_roi-editor.h"
@@ -28,16 +31,20 @@ struct RoiData {
 	/* Manual type */
 	uint32_t posX, posY, width, height;
 	/* Center focus type */
-	int64_t inner_radius;
+	int64_t inner_radius_x;
+	int64_t inner_radius_y;
 	int64_t inner_steps;
-	bool inner_aspect;
+	bool inner_lock = true;
 	bool inner_circle;
-	int64_t outer_radius;
+	int64_t outer_radius_x;
+	int64_t outer_radius_y;
 	int64_t outer_steps;
 	float outer_priority;
-	bool outer_aspect;
+	bool outer_lock = true;
 	int32_t center_x = -1;
 	int32_t center_y = -1;
+	/* Mask type */
+	QString mask_path;
 	/* Shared attributes */
 	int smoothing_type;
 	int smoothing_steps;
@@ -135,6 +142,25 @@ private:
 	void UpdateHistogram(uint32_t blockSize);
 	RoiListItem *FindListItemById(const QString &id);
 
+	/* Mask regions: quantized level grids cached per image path */
+	struct MaskCache {
+		QDateTime mtime;
+		uint32_t blocks_w = 0, blocks_h = 0;
+		std::vector<uint8_t> luma; /* one byte per block */
+	};
+	const MaskCache *GetMaskCache(const QString &path, uint32_t blocks_w,
+				      uint32_t blocks_h);
+	void UpdateMaskWatcher();
+
+public:
+	void ExpandMaskRegion(obs_data_t *data,
+			      std::vector<obs_encoder_roi> &regions);
+
+private:
+
+	std::unordered_map<std::string, MaskCache> maskCache;
+	QFileSystemWatcher maskWatcher;
+
 	struct HotkeyCtx {
 		RoiEditor *editor;
 		std::string id;
@@ -200,6 +226,7 @@ public:
 		SceneItem = QListWidgetItem::UserType,
 		Manual,
 		CenterFocus,
+		Mask,
 	};
 
 	RoiListItem(int type) : QListWidgetItem(nullptr, type) {}

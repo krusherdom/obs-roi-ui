@@ -337,25 +337,49 @@
             <layout class="QHBoxLayout" name="horizontalLayout_9">
              <item>
               <widget class="QSpinBox" name="roiPropRadiusInnerSb">
+               <property name="prefix">
+                <string notr="true">X: </string>
+               </property>
                <property name="suffix">
                 <string> px</string>
                </property>
                <property name="maximum">
                 <number>16384</number>
                </property>
-              </widget>
-             </item>
-             <item>
-              <widget class="QCheckBox" name="roiPropRadiusInnerAspect">
-               <property name="text">
-                <string>ROI.Property.RadiusAspect</string>
+               <property name="value">
+                <number>300</number>
                </property>
               </widget>
              </item>
              <item>
-              <widget class="QCheckBox" name="roiPropRadiusInnerCircle">
+              <widget class="QSpinBox" name="roiPropRadiusInnerYSb">
+               <property name="prefix">
+                <string notr="true">Y: </string>
+               </property>
+               <property name="suffix">
+                <string> px</string>
+               </property>
+               <property name="maximum">
+                <number>16384</number>
+               </property>
+               <property name="value">
+                <number>300</number>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QToolButton" name="roiPropRadiusInnerLock">
                <property name="text">
-                <string>ROI.Property.RadiusCircle</string>
+                <string notr="true">🔗</string>
+               </property>
+               <property name="toolTip">
+                <string>ROI.Property.RadiusLock</string>
+               </property>
+               <property name="checkable">
+                <bool>true</bool>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
                </property>
               </widget>
              </item>
@@ -375,6 +399,9 @@
             <layout class="QHBoxLayout" name="horizontalLayout_10">
              <item>
               <widget class="QSpinBox" name="roiPropRadiusOuterSb">
+               <property name="prefix">
+                <string notr="true">X: </string>
+               </property>
                <property name="suffix">
                 <string> px</string>
                </property>
@@ -384,13 +411,52 @@
               </widget>
              </item>
              <item>
-              <widget class="QCheckBox" name="roiPropRadiusOuterAspect">
+              <widget class="QSpinBox" name="roiPropRadiusOuterYSb">
+               <property name="prefix">
+                <string notr="true">Y: </string>
+               </property>
+               <property name="suffix">
+                <string> px</string>
+               </property>
+               <property name="maximum">
+                <number>16384</number>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QToolButton" name="roiPropRadiusOuterLock">
                <property name="text">
-                <string>ROI.Property.RadiusAspect</string>
+                <string notr="true">🔗</string>
+               </property>
+               <property name="toolTip">
+                <string>ROI.Property.RadiusLock</string>
+               </property>
+               <property name="checkable">
+                <bool>true</bool>
+               </property>
+               <property name="checked">
+                <bool>true</bool>
                </property>
               </widget>
              </item>
             </layout>
+           </item>
+           <item row="6" column="0">
+            <widget class="QLabel" name="roiPropShapeLabel">
+             <property name="text">
+              <string>ROI.Property.Shape</string>
+             </property>
+             <property name="buddy">
+              <cstring>roiPropRadiusInnerCircle</cstring>
+             </property>
+            </widget>
+           </item>
+           <item row="6" column="1">
+            <widget class="QCheckBox" name="roiPropRadiusInnerCircle">
+             <property name="text">
+              <string>ROI.Property.RadiusCircle</string>
+             </property>
+            </widget>
            </item>
            <item row="4" column="0">
             <widget class="QLabel" name="roiPropStepsLabel">
@@ -664,6 +730,51 @@
            </item>
            <item row="4" column="1">
             <widget class="QComboBox" name="roiPropPinItem"/>
+           </item>
+          </layout>
+         </widget>
+         <widget class="QGroupBox" name="roiMaskPropertiesGroupBox">
+          <property name="title">
+           <string>ROI.Properties.Mask</string>
+          </property>
+          <layout class="QFormLayout" name="formLayout_6">
+           <item row="0" column="0">
+            <widget class="QLabel" name="roiPropMaskPathLabel">
+             <property name="text">
+              <string>ROI.Property.Mask.Path</string>
+             </property>
+             <property name="buddy">
+              <cstring>roiPropMaskPath</cstring>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <layout class="QHBoxLayout" name="horizontalLayout_15">
+             <item>
+              <widget class="QLineEdit" name="roiPropMaskPath">
+               <property name="clearButtonEnabled">
+                <bool>true</bool>
+               </property>
+              </widget>
+             </item>
+             <item>
+              <widget class="QPushButton" name="roiPropMaskBrowse">
+               <property name="text">
+                <string>ROI.Property.Mask.Browse</string>
+               </property>
+              </widget>
+             </item>
+            </layout>
+           </item>
+           <item row="1" column="1">
+            <widget class="QLabel" name="roiPropMaskHelp">
+             <property name="text">
+              <string>ROI.Property.Mask.Help</string>
+             </property>
+             <property name="wordWrap">
+              <bool>true</bool>
+             </property>
+            </widget>
            </item>
           </layout>
          </widget>
