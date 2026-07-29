@@ -701,6 +701,16 @@
            </property>
           </widget>
          </item>
+         <item>
+          <widget class="QCheckBox" name="previewStepped">
+           <property name="text">
+            <string>ROI.Preview.Stepped</string>
+           </property>
+           <property name="checked">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
         </layout>
        </item>
        <item>
@@ -731,6 +741,9 @@
           </size>
          </property>
         </widget>
+       </item>
+       <item>
+        <widget class="RoiHistogram" name="roiHistogram" native="true"/>
        </item>
        <item>
         <layout class="QHBoxLayout" name="horizontalLayout">
@@ -894,6 +907,12 @@
    <extends>QWidget</extends>
    <header>roi-preview.hpp</header>
    <container>1</container>
+  </customwidget>
+  <customwidget>
+   <class>RoiHistogram</class>
+   <extends>QWidget</extends>
+   <header>roi-histogram.hpp</header>
+   <container>0</container>
   </customwidget>
  </customwidgets>
  <resources/>

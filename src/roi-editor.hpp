@@ -4,6 +4,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "roi-histogram.hpp"
 #include "roi-preview.hpp"
 #include "ui_roi-editor.h"
 
@@ -131,6 +132,7 @@ private:
 	void CreateDisplay(bool recreate = false);
 	void ConnectPreviewSignals();
 	void BuildOverlayRegions();
+	void UpdateHistogram(uint32_t blockSize);
 	RoiListItem *FindListItemById(const QString &id);
 
 	struct HotkeyCtx {
@@ -174,6 +176,7 @@ private:
 	bool debug_draw = false;
 	bool debug_draw_single = false;
 	bool rebuild_texture = false;
+	bool texStepped = true;
 	uint32_t texOpacity;
 	uint32_t texBlockSize;
 

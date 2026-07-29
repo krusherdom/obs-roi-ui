@@ -83,6 +83,8 @@ RoiEditor::RoiEditor(QWidget *parent)
 		&RoiEditor::UpdatePreview);
 	connect(ui->previewOpacity, &QSlider::valueChanged, this,
 		&RoiEditor::UpdatePreview);
+	connect(ui->previewStepped, &QCheckBox::checkStateChanged, this,
+		&RoiEditor::UpdatePreview);
 
 	connect(ui->roiPropPosX, &QSpinBox::valueChanged, this,
 		&RoiEditor::PropertiesChanges);
@@ -798,10 +800,53 @@ void RoiEditor::UpdatePreview()
 
 	texBlockSize = blockSize;
 	texOpacity = ui->previewOpacity->value();
+	texStepped = ui->previewStepped->isChecked();
 
 	BuildOverlayRegions();
+	UpdateHistogram(blockSize);
 
 	rebuild_texture = true;
+}
+
+/* Count screen blocks per priority bucket, mirroring the heatmap texture
+ * exactly: same block grid, same rect rounding, same painter order
+ * (reverse, so the earliest region in the list wins overlaps). */
+void RoiEditor::UpdateHistogram(uint32_t blockSize)
+{
+	obs_video_info ovi = {};
+	obs_get_video_info(&ovi);
+	if (!ovi.base_width || !ovi.base_height || !blockSize)
+		return;
+
+	const uint32_t blocks_w = (ovi.base_width + blockSize - 1) / blockSize;
+	const uint32_t blocks_h =
+		(ovi.base_height + blockSize - 1) / blockSize;
+
+	std::vector<int8_t> grid((size_t)blocks_w * blocks_h,
+				 (int8_t)kRoiBucketNeutral);
+
+	for (auto it = preview_roi.rbegin(); it != preview_roi.rend(); ++it) {
+		const obs_encoder_roi &roi = *it;
+		const uint32_t left = std::min(roi.left / blockSize, blocks_w);
+		const uint32_t top = std::min(roi.top / blockSize, blocks_h);
+		const uint32_t right = std::min(
+			(roi.right + blockSize - 1) / blockSize, blocks_w);
+		const uint32_t bottom = std::min(
+			(roi.bottom + blockSize - 1) / blockSize, blocks_h);
+
+		const int8_t bucket = (int8_t)RoiPriorityBucket(roi.priority);
+
+		for (uint32_t y = top; y < bottom; y++) {
+			int8_t *row = grid.data() + (size_t)y * blocks_w;
+			std::fill(row + left, row + right, bucket);
+		}
+	}
+
+	std::array<uint32_t, kRoiBucketCount> counts = {};
+	for (int8_t bucket : grid)
+		counts[bucket]++;
+
+	ui->roiHistogram->SetData(counts, blockSize);
 }
 
 /*
@@ -1701,16 +1746,29 @@ void RoiEditor::ConnectSceneSignals()
  */
 
 static void DrawROI(const obs_encoder_roi &roi, const float opacity,
-		    gs_eparam_t *colour_param, const uint32_t blockSize)
+		    gs_eparam_t *colour_param, const uint32_t blockSize,
+		    const bool stepped)
 {
 	const uint32_t roi_left = roi.left / blockSize;
 	const uint32_t roi_top = roi.top / blockSize;
 	const uint32_t roi_right = (roi.right + blockSize - 1) / blockSize;
 	const uint32_t roi_bottom = (roi.bottom + blockSize - 1) / blockSize;
 
-	float red = roi.priority < 0.0f ? -roi.priority : 0.0f;
-	float green = roi.priority > 0.0f ? roi.priority : 0.0f;
-	float blue = std::max(0.5f - std::abs(roi.priority), 0.0f);
+	float red, green, blue;
+
+	if (stepped) {
+		/* Quantize to the bucket palette so on-screen colors match
+		 * the histogram legend exactly */
+		float rgb[3];
+		RoiBucketColor(RoiPriorityBucket(roi.priority), rgb);
+		red = rgb[0];
+		green = rgb[1];
+		blue = rgb[2];
+	} else {
+		red = roi.priority < 0.0f ? -roi.priority : 0.0f;
+		green = roi.priority > 0.0f ? roi.priority : 0.0f;
+		blue = std::max(0.5f - std::abs(roi.priority), 0.0f);
+	}
 
 	vec4 fillColor;
 	vec4_set(&fillColor, red, green, blue, opacity);
@@ -1787,7 +1845,7 @@ void RoiEditor::CreatePreviewTexture(RoiEditor *editor, uint32_t cx,
 
 			const obs_encoder_roi &roi = *it;
 			DrawROI(roi, opacity, colour_param,
-				editor->texBlockSize);
+				editor->texBlockSize, editor->texStepped);
 
 			// Immediately clear lmao
 			if (editor->debug_draw_single && ctr < draw_until_layer)
@@ -2031,6 +2089,10 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 	if (obs_data_has_user_value(obj, "opacity"))
 		ui->previewOpacity->setValue(obs_data_get_int(obj, "opacity"));
 
+	obs_data_set_default_bool(obj, "preview_stepped", true);
+	ui->previewStepped->setChecked(
+		obs_data_get_bool(obj, "preview_stepped"));
+
 	OBSDataAutoRelease scenes = obs_data_get_obj(obj, "scenes");
 	obs_data_item *item = obs_data_first(scenes);
 
@@ -2108,6 +2170,8 @@ void RoiEditor::SaveRoisToOBSData(obs_data_t *obj) const
 	obs_data_set_bool(obj, "enabled", ui->enableRoi->isChecked());
 	obs_data_set_obj(obj, "scenes", scenes);
 	obs_data_set_int(obj, "opacity", ui->previewOpacity->value());
+	obs_data_set_bool(obj, "preview_stepped",
+			  ui->previewStepped->isChecked());
 	obs_data_set_string(obj, "window_geometry",
 			    saveGeometry().toBase64().constData());
 	obs_data_set_bool(obj, "enumerate_all_encoders",

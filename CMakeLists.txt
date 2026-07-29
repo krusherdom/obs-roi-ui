@@ -53,6 +53,8 @@ target_sources(
     src/encoder-preview.hpp
     src/roi-editor.cpp
     src/roi-editor.hpp
+    src/roi-histogram.cpp
+    src/roi-histogram.hpp
     src/roi-preview.cpp
     src/roi-preview.hpp
     src/roi-tracker.cpp
