@@ -331,12 +331,13 @@ RoiTracker::EvaluateOutputRects(const RoiSnapshot &snap)
 		out.push_back({top, bottom, left, right, roi.priority});
 	}
 
-	/* QSV drops regions beyond 256 with a per-frame warning; cap here */
-	if (out.size() > 256) {
+	/* Safety cap (user-disableable); QSV drops regions beyond 256 with a
+	 * per-frame warning of its own */
+	if (snap.max_regions && out.size() > snap.max_regions) {
 		blog(LOG_WARNING,
-		     "[obs-roi-ui] %zu regions after expansion, capping at 256",
-		     out.size());
-		out.resize(256);
+		     "[obs-roi-ui] %zu regions after expansion, capping at %u",
+		     out.size(), snap.max_regions);
+		out.resize(snap.max_regions);
 	}
 
 	return out;

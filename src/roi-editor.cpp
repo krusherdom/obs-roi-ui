@@ -185,6 +185,18 @@ RoiEditor::RoiEditor(QWidget *parent)
 	connect(ui->roiPropRadiusInnerCircle, &QCheckBox::checkStateChanged, this,
 		&RoiEditor::PropertiesChanges);
 
+	/* Keep the preview/histogram from resizing when the warning label
+	 * toggles with the region count */
+	{
+		QSizePolicy sp = ui->roiWarningLabel->sizePolicy();
+		sp.setRetainSizeWhenHidden(true);
+		ui->roiWarningLabel->setSizePolicy(sp);
+		ui->roiWarningLabel->setWordWrap(true);
+	}
+
+	connect(ui->regionSafetyCap, &QCheckBox::checkStateChanged, this,
+		&RoiEditor::RefreshData);
+
 	ConnectPreviewSignals();
 }
 
@@ -892,7 +904,8 @@ void RoiEditor::UpdatePreview()
 	QString usage = QString("%1 %2")
 				.arg(obs_module_text("ROI.Usage"))
 				.arg(preview_roi.size());
-	ui->roiWarningLabel->setVisible(preview_roi.size() > 256);
+	const size_t cap = ui->regionSafetyCap->isChecked() ? 250 : 256;
+	ui->roiWarningLabel->setVisible(preview_roi.size() > cap);
 	ui->roiUsageLabel->setText(usage);
 
 	OBSSourceAutoRelease program = obs_frontend_get_current_scene();
@@ -1828,6 +1841,7 @@ void RoiEditor::UpdateEncoders()
 	}
 
 	snap->enabled = ui->enableRoi->isChecked();
+	snap->max_regions = ui->regionSafetyCap->isChecked() ? 250 : 0;
 	snap->scene = OBSGetWeakRef(scene);
 
 	if (snap->enabled && roi_data.count(uuid)) {
@@ -2397,6 +2411,10 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 	ui->previewStepped->setChecked(
 		obs_data_get_bool(obj, "preview_stepped"));
 
+	obs_data_set_default_bool(obj, "region_safety_cap", true);
+	ui->regionSafetyCap->setChecked(
+		obs_data_get_bool(obj, "region_safety_cap"));
+
 	OBSDataAutoRelease scenes = obs_data_get_obj(obj, "scenes");
 	obs_data_item *item = obs_data_first(scenes);
 
@@ -2518,6 +2536,8 @@ void RoiEditor::SaveRoisToOBSData(obs_data_t *obj) const
 	obs_data_set_int(obj, "opacity", ui->previewOpacity->value());
 	obs_data_set_bool(obj, "preview_stepped",
 			  ui->previewStepped->isChecked());
+	obs_data_set_bool(obj, "region_safety_cap",
+			  ui->regionSafetyCap->isChecked());
 	obs_data_set_string(obj, "window_geometry",
 			    saveGeometry().toBase64().constData());
 	obs_data_set_bool(obj, "enumerate_all_encoders",

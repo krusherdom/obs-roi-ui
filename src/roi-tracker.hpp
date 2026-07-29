@@ -50,6 +50,10 @@ struct RoiSnapshot {
 
 	bool enabled = false;
 
+	/* Cap on applied regions (0 = unlimited). Defaults to the editor's
+	 * safety limit; some encoders (QSV) drop regions beyond 256. */
+	uint32_t max_regions = 250;
+
 	/* Minimum interval between tick-driven applies (x264 rebuilds its
 	 * ROI map on every change and leaks the old one, so don't spam it). */
 	uint64_t min_interval_ns = 200000000ULL;

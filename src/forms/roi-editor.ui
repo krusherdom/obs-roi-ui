@@ -941,6 +941,19 @@
       </widget>
      </item>
      <item>
+      <widget class="QCheckBox" name="regionSafetyCap">
+       <property name="text">
+        <string>ROI.SafetyCap</string>
+       </property>
+       <property name="toolTip">
+        <string>ROI.SafetyCap.Tooltip</string>
+       </property>
+       <property name="checked">
+        <bool>true</bool>
+       </property>
+      </widget>
+     </item>
+     <item>
       <widget class="QCheckBox" name="excludeRecordings">
        <property name="text">
         <string>ROI.ExcludeRecordingEncoder</string>
