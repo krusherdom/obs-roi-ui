@@ -53,6 +53,8 @@ target_sources(
     src/encoder-preview.hpp
     src/roi-editor.cpp
     src/roi-editor.hpp
+    src/roi-tracker.cpp
+    src/roi-tracker.hpp
 )
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/forms/roi-editor.ui src/forms/encoder-preview.ui)
 

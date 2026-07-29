@@ -1,4 +1,5 @@
 #include "roi-editor.hpp"
+#include "roi-tracker.hpp"
 
 #ifdef BUILD_STANDALONE
 #include "external/display-helpers.hpp"
@@ -37,7 +38,7 @@ RoiEditor::RoiEditor(QWidget *parent)
 
 	// Work around Qt not allowing this as a custom property
 	setThemeID(ui->roiWarningLabel, "text-warning");
-	setThemeID(ui->roiErrorLabel, "text-danger");
+	setThemeID(ui->roiErrorLabel, "text-warning");
 
 	// Hide properties until needed
 	ui->roiPropertiesStack->setVisible(false);
@@ -141,7 +142,8 @@ void RoiEditor::CreateDisplay(bool recreate)
 		ui->previewLayout->insertWidget(idx, ui->preview);
 	}
 
-	/* Show warning about scaling if in use. */
+	/* Regions are edited in canvas space and mapped to the output
+	 * resolution on apply; show an informational note when scaled. */
 	obs_video_info ovi;
 	obs_get_video_info(&ovi);
 	const bool is_scaled = ovi.base_height != ovi.output_height ||
@@ -992,31 +994,28 @@ void RoiEditor::UpdateEncoders()
 		obs_enum_encoders(cb, &encoders);
 	}
 
-	if (encoders.empty())
-		return;
+	/* Build and publish an immutable snapshot; the tracker is the only
+	 * code that touches encoders, and it only re-applies when the
+	 * effective region list or encoder set actually changed. */
+	auto snap = std::make_shared<RoiSnapshot>();
 
-	// Clear any ROIs that might exist
-	for (obs_encoder_t *enc : encoders)
-		obs_encoder_clear_roi(enc);
-
-	if (!ui->enableRoi->isChecked())
-		return;
-	if (!roi_data.count(uuid))
-		return;
-
-	auto regions = RegionsFromData(uuid);
-	if (regions.empty())
-		return;
-
-	for (obs_encoder_t *enc : encoders) {
-		/* We might have already set the ROI (e.g. shared streaming/recording encoder) */
-		if (obs_encoder_has_roi(enc))
-			continue;
-		blog(LOG_DEBUG, "Adding ROI to encoder: %s",
-		     obs_encoder_get_name(enc));
-		for (const obs_encoder_roi &roi : regions)
-			obs_encoder_add_roi(enc, &roi);
+	obs_video_info ovi;
+	if (obs_get_video_info(&ovi)) {
+		snap->base_w = ovi.base_width;
+		snap->base_h = ovi.base_height;
+		snap->out_w = ovi.output_width;
+		snap->out_h = ovi.output_height;
 	}
+
+	snap->enabled = ui->enableRoi->isChecked();
+	if (snap->enabled && roi_data.count(uuid))
+		snap->canvas_rects = RegionsFromData(uuid);
+
+	for (obs_encoder_t *enc : encoders)
+		snap->encoders.emplace_back(OBSGetWeakRef(enc));
+
+	GetRoiTracker()->Publish(std::move(snap));
+	GetRoiTracker()->ApplyNow();
 }
 
 /*
