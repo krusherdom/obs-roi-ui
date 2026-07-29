@@ -43,12 +43,21 @@ This makes it the ideal companion to the ROI Editor, as the effect of changes on
 
 ## Testing ROI regions
 
-`assets/roi-test-noise-4k.mp4` is a 1 second loopable 4K noise clip for verifying that ROI
-regions actually work. Noise is nearly incompressible, so the encoder has to spread its bitrate
-thin across the whole frame; any region you prioritize (or deprioritize) becomes clearly visible
-in the encoded output.
+Two loopable 4K test clips live in `assets/`. Noise is nearly incompressible, so the encoder has
+to spread its bitrate thin across the whole frame; any region you prioritize (or deprioritize)
+becomes clearly visible in the encoded output.
 
-1. Add the clip as a Media Source (enable *Loop*) and stretch it to fill the canvas.
-2. Open *Tools -> ROI Editor*, drag a region onto the preview and set its priority to 100%.
+- `roi-test-spinner-4k.mp4` (4 s loop, one full rotation): a sharp checkerboard square labelled
+  "ROI" spinning on the spot over a noisy background. Place a region over the spinner and the
+  contrast between the clean object (sharp edges, readable text) and the degraded background is
+  immediately obvious.
+- `roi-test-noise-4k.mp4` (1 s loop): pure full-frame noise, the harshest possible stress test.
+
+1. Add a clip as a Media Source (enable *Loop*) and stretch it to fill the canvas.
+2. Open *Tools -> ROI Editor*, drag a region onto the preview (over the spinner) and set its
+   priority to 100%.
 3. Watch the result in *Tools -> Encoder Output Preview* (or a recording): the region should be
-   visibly cleaner than the surrounding noise. Set priority to -100% to see the inverse.
+   visibly cleaner than its surroundings. Set priority to -100% to see the inverse.
+
+Note the spinner is baked into the video, so it tests fixed regions; to test item tracking or
+pinning, put the spinner clip in its own scaled-down source and move that around.
