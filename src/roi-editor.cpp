@@ -2715,9 +2715,30 @@ static constexpr const char *kIssuesUrl =
  * encoder (freeze/crash); reported once OBS has finished loading. */
 static bool previous_session_unclean = false;
 
-/* One stop-signal connection per frontend output kind */
+/* One stop-signal connection per frontend output kind. Outputs can be
+ * destroyed and recreated between sessions (e.g. the enhanced-broadcasting
+ * multitrack output), so hold a weak ref and only disconnect if the output
+ * still exists; a destroyed output takes its signal handler with it. */
 enum OutputKind { kOutStream, kOutRecord, kOutReplay, kOutCount };
-static OBSSignal output_stop_signals[kOutCount];
+static OBSWeakOutputAutoRelease hooked_outputs[kOutCount];
+
+static void OutputStopped(void *, calldata_t *cd);
+
+static void UnhookOutput(OutputKind kind)
+{
+	OBSOutputAutoRelease output =
+		obs_weak_output_get_output(hooked_outputs[kind]);
+	if (output)
+		signal_handler_disconnect(obs_output_get_signal_handler(output),
+					  "stop", OutputStopped, nullptr);
+	hooked_outputs[kind] = nullptr;
+}
+
+static void UnhookAllOutputs()
+{
+	for (int kind = 0; kind < kOutCount; kind++)
+		UnhookOutput(static_cast<OutputKind>(kind));
+}
 
 void RoiHandleEncoderError(const char *output_name)
 {
@@ -2755,11 +2776,12 @@ static void OutputStopped(void *, calldata_t *cd)
 
 static void HookOutput(OutputKind kind, obs_output_t *output)
 {
-	output_stop_signals[kind].Disconnect();
+	UnhookOutput(kind);
 	if (!output)
 		return;
-	output_stop_signals[kind].Connect(obs_output_get_signal_handler(output),
-					  "stop", OutputStopped, nullptr);
+	signal_handler_connect(obs_output_get_signal_handler(output), "stop",
+			       OutputStopped, nullptr);
+	hooked_outputs[kind] = obs_output_get_weak_output(output);
 }
 
 void RoiEditor::ForceAmfSafeMode()
@@ -2869,8 +2891,12 @@ static void OBSEvent(obs_frontend_event event, void *)
 	 * leaving item tracking dead from startup until then. */
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
 		if (previous_session_unclean) {
+			/* Safe mode is the default, so forcing it alone would
+			 * not stop a repeat freeze: also turn ROI off until the
+			 * user re-enables it. */
 			previous_session_unclean = false;
 			roi_edit->ForceAmfSafeMode();
+			roi_edit->ui->enableRoi->setChecked(false);
 			roi_edit->ShowErrorNotice(true, QString(), QString(), 0);
 		}
 		[[fallthrough]];
@@ -2907,8 +2933,7 @@ static void OBSEvent(obs_frontend_event event, void *)
 		GetRoiTracker()->OutputsChanged();
 		break;
 	case OBS_FRONTEND_EVENT_EXIT:
-		for (OBSSignal &sig : output_stop_signals)
-			sig.Disconnect();
+		UnhookAllOutputs();
 		break;
 	default:
 		break;
@@ -2952,8 +2977,7 @@ extern "C" void InitRoiEditor()
 extern "C" void FreeRoiEditor()
 {
 	GetRoiTracker()->Stop();
-	for (OBSSignal &sig : output_stop_signals)
-		sig.Disconnect();
+	UnhookAllOutputs();
 	/* Clean shutdown: not a freeze/crash */
 	GetRoiTracker()->RemoveMarker();
 }

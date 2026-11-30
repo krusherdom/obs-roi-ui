@@ -440,9 +440,20 @@ void RoiTracker::Apply(const RoiSnapshot &snap,
 					  : rects.empty();
 
 		bool lock_now = false;
+		bool safe_path = false;
 		if (st.amf && active && !snap.amf_live_updates) {
-			/* AMF safe mode: at most one change per activation */
-			if (st.locked) {
+			/* AMF safe mode: while encoding, the first non-empty
+			 * region set is applied and then frozen until the
+			 * output stops. */
+			safe_path = true;
+			if (rects.empty()) {
+				/* Clearing is always allowed: with no ROI set,
+				 * OBS's AMF encoder stops attaching the ROI map
+				 * at all. It does not consume or release the
+				 * lock. */
+				if (same)
+					continue;
+			} else if (st.locked) {
 				if (!same && !st.lock_logged) {
 					blog(LOG_INFO,
 					     "[obs-roi-ui] AMF safe mode: ignoring ROI change for '%s' (%s) while it is encoding; "
@@ -451,21 +462,22 @@ void RoiTracker::Apply(const RoiSnapshot &snap,
 					st.lock_logged = true;
 				}
 				continue;
-			}
-			st.locked = true;
-			lock_now = true;
-			if (same) {
-				blog(LOG_INFO,
-				     "[obs-roi-ui] AMF safe mode: ROI locked for '%s' (%s) with %zu regions until the output stops",
-				     st.name.c_str(), st.id.c_str(),
-				     st.applied.size());
-				continue;
+			} else {
+				st.locked = true;
+				lock_now = true;
+				if (same) {
+					blog(LOG_INFO,
+					     "[obs-roi-ui] AMF safe mode: ROI locked for '%s' (%s) with %zu regions until the output stops",
+					     st.name.c_str(), st.id.c_str(),
+					     st.applied.size());
+					continue;
+				}
 			}
 		} else if (same && !force) {
 			continue;
 		}
 
-		if (!lock_now) {
+		if (!safe_path) {
 			uint64_t interval = 0;
 			if (st.amf && active)
 				interval = snap.amf_min_interval_ns;

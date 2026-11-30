@@ -60,12 +60,13 @@ struct RoiSnapshot {
 	 * ROI map on every change and leaks the old one, so don't spam it). */
 	uint64_t min_interval_ns = 200000000ULL;
 
-	/* AMD AMF encoders: when false (default, "safe mode"), ROI is applied to
-	 * an *active* AMF encoder at most once per activation and then frozen.
-	 * OBS's AMF path rewrites a single shared ROI map surface in place on
-	 * every change; changing ROI mid-encode has been reported to fail with
-	 * SubmitInput AMF_FAIL or freeze OBS on Radeon GPUs. When true, live
-	 * updates are allowed but rate limited to amf_min_interval_ns. */
+	/* AMD AMF encoders: when false (default, "safe mode"), the first
+	 * non-empty region set applied to an *active* AMF encoder is frozen
+	 * until the output stops (clears are always allowed). ROI on AMF has
+	 * been reported to fail with SubmitInput AMF_FAIL or freeze OBS on
+	 * Radeon GPUs; repeated mid-encode changes are suspected to make this
+	 * worse (OBS rewrites one shared ROI map surface in place). When true,
+	 * live updates are allowed but rate limited to amf_min_interval_ns. */
 	bool amf_live_updates = false;
 	uint64_t amf_min_interval_ns = 2000000000ULL;
 };

@@ -63,19 +63,20 @@ priority band.
 
 ### AMD notes (safe mode)
 
-Changing ROI while an AMD AMF encoder is running has been reported to stop the stream with
+Using ROI with an AMD AMF encoder has been reported to stop the stream with
 `SubmitInput failed: AMF_FAIL` or to freeze OBS on Radeon GPUs (including the RX 9070 XT, OBS 31–32).
+The root cause is not confirmed yet; repeated ROI changes mid-encode are suspected to make it worse.
 Since 1.3.1, AMD encoders run in **safe mode** by default:
 
-- ROI is applied when streaming/recording starts and is **not changed while live**. Scene
-  switches, tracked scene items and edits take effect the next time the output starts.
+- While live, the **first region set** applied to the AMD encoder is kept until the output stops.
+  Later scene switches, tracked scene items and edits take effect the next time the output starts.
 - *AMD: live ROI updates (experimental)* in the editor turns live updates back on (at most one
   change every 2 seconds) at your own risk.
 - If an output stops with an encoder error while ROI is applied, the plugin clears all regions,
   turns ROI off and shows a notice with a pre-filled **Report on GitHub** button, instead of
   retrying into the same failure.
 - If OBS froze or crashed while ROI was applied to an AMD encoder, the next launch shows the same
-  notice and forces safe mode back on.
+  notice, turns ROI off and forces safe mode back on.
 
 ## Encoder Output Preview
 
