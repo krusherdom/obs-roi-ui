@@ -2,7 +2,9 @@
 
 #include <obs.hpp>
 
+#include <atomic>
 #include <memory>
+#include <string>
 #include <mutex>
 #include <vector>
 
@@ -57,21 +59,58 @@ struct RoiSnapshot {
 	/* Minimum interval between tick-driven applies (x264 rebuilds its
 	 * ROI map on every change and leaks the old one, so don't spam it). */
 	uint64_t min_interval_ns = 200000000ULL;
+
+	/* AMD AMF encoders: when false (default, "safe mode"), ROI is applied to
+	 * an *active* AMF encoder at most once per activation and then frozen.
+	 * OBS's AMF path rewrites a single shared ROI map surface in place on
+	 * every change; changing ROI mid-encode has been reported to fail with
+	 * SubmitInput AMF_FAIL or freeze OBS on Radeon GPUs. When true, live
+	 * updates are allowed but rate limited to amf_min_interval_ns. */
+	bool amf_live_updates = false;
+	uint64_t amf_min_interval_ns = 2000000000ULL;
+};
+
+/* Information about what is currently applied, for diagnostics and bug
+ * reports. */
+struct RoiAppliedInfo {
+	std::string encoders; /* "name (id), ..." of encoders holding ROI */
+	size_t region_count = 0;
+	bool any_amf = false;
 };
 
 /* Single writer of encoder ROI state. All mutations funnel through a
  * published snapshot; encoders are only touched when the effective region
- * list or encoder set actually changed (change gate). */
+ * list for that encoder actually changed (per-encoder change gate).
+ *
+ * Apply() is called from both the UI thread (ApplyNow) and the graphics
+ * thread (Tick), so all apply state is guarded by apply_mutex. */
 class RoiTracker {
 public:
 	void Publish(std::shared_ptr<const RoiSnapshot> snap);
 
 	/* Evaluate + apply immediately on the calling (UI) thread.
-	 * force skips the change gate. */
+	 * force skips the change gate (but never the AMF safe-mode lock). */
 	void ApplyNow(bool force = false);
 
 	void Start(); /* registers the per-frame tick callback */
 	void Stop();
+
+	/* Watchdog: clear ROI from every encoder this tracker touched and stop
+	 * applying until Resume(). Safe to call from any thread. Returns info
+	 * about what was applied at the time of the halt. */
+	RoiAppliedInfo Halt(const char *reason);
+	void Resume();
+	bool IsHalted() const { return halted.load(); }
+
+	RoiAppliedInfo GetAppliedInfo();
+
+	/* Call when an output started or stopped: resets the AMF safe-mode lock
+	 * of encoders that are no longer active and re-evaluates the marker. */
+	void OutputsChanged();
+
+	/* Unclean-exit marker: exists while ROI is applied to an active AMF
+	 * encoder, so a freeze/crash can be detected on the next launch. */
+	void RemoveMarker();
 
 private:
 	static void Tick(void *param, float seconds);
@@ -87,15 +126,39 @@ private:
 	void Apply(const RoiSnapshot &snap, std::vector<obs_encoder_roi> &&rects,
 		   bool force, bool rate_limited);
 
+	void UpdateMarkerLocked();
+
 	std::mutex snapshot_mutex;
 	std::shared_ptr<const RoiSnapshot> snapshot;
 
-	/* Only touched by the applying thread */
-	std::vector<obs_encoder_roi> last_applied;
-	std::vector<obs_encoder_t *> last_encoders;
-	uint64_t last_apply_ns = 0;
+	/* Per-encoder apply state, guarded by apply_mutex */
+	struct EncoderState {
+		OBSWeakEncoder weak;
+		std::vector<obs_encoder_roi> applied;
+		bool has_applied = false;
+		bool amf = false;
+		/* AMF safe mode: ROI frozen for the current activation */
+		bool locked = false;
+		bool lock_logged = false;
+		uint64_t last_apply_ns = 0;
+		std::string name, id;
+	};
+
+	std::mutex apply_mutex;
+	std::vector<EncoderState> states;
+	uint64_t last_log_ns = 0;
+	bool marker_present = false;
+
+	std::atomic<bool> halted{false};
+	/* Set when an apply was skipped by a rate limit; the tick retries */
+	std::atomic<bool> retry_pending{false};
 	bool started = false;
 };
+
+bool RoiIsAmfEncoder(obs_encoder_t *encoder);
+
+/* True if the unclean-exit marker from a previous session exists */
+bool RoiMarkerExists();
 
 RoiTracker *GetRoiTracker();
 

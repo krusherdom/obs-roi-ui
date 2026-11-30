@@ -6,6 +6,7 @@ project(${_name} VERSION ${_version})
 
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
+option(ROI_DEBUG "Enable debug-only helpers (e.g. simulate_encoder_error websocket request)" OFF)
 
 include(compilerconfig)
 include(defaults)
@@ -66,6 +67,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/forms/roi-editor.ui src/forms/e
 
 # Out of tree compile
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BUILD_STANDALONE)
+if(ROI_DEBUG)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ROI_DEBUG)
+endif()
 
 # utils stolen from OBS UI
 target_sources(
