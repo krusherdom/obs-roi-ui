@@ -78,6 +78,14 @@ function Package {
         Log-Group "Packaging ${ProductName}..."
 
         $IsccFile = "${ProjectRoot}/build_${Target}/installer-Windows.generated.iss"
+        $LegacyLayout = $false
+        if ( ! ( Test-Path -Path $IsccFile ) ) {
+            # This fork ships a hand-written script that installs
+            # release/Package into the OBS install dir using the classic
+            # obs-plugins/64bit + data/obs-plugins/<name> layout.
+            $IsccFile = "${ProjectRoot}/installer/installer-Windows.iss"
+            $LegacyLayout = $true
+        }
         if ( ! ( Test-Path -Path $IsccFile ) ) {
             throw 'InnoSetup install script not found. Run the build script or the CMake build and install procedures first.'
         }
@@ -85,7 +93,17 @@ function Package {
         Log-Information 'Creating InnoSetup installer...'
         Push-Location -Stack BuildTemp
         Ensure-Location -Path "${ProjectRoot}/release"
-        Copy-Item -Path ${Configuration} -Destination Package -Recurse
+        if ( $LegacyLayout ) {
+            $PluginSource = "${Configuration}/${ProductName}"
+            $PluginBin = 'Package/obs-plugins/64bit'
+            $PluginData = "Package/data/obs-plugins/${ProductName}"
+            New-Item -ItemType Directory -Force -Path $PluginBin, $PluginData | Out-Null
+            Copy-Item -Path "${PluginSource}/bin/64bit/*" -Destination $PluginBin -Recurse
+            Copy-Item -Path "${PluginSource}/data/*" -Destination $PluginData -Recurse
+            Get-ChildItem -Path Package -Recurse -File | ForEach-Object { Log-Information "Staged $($_.FullName)" }
+        } else {
+            Copy-Item -Path ${Configuration} -Destination Package -Recurse
+        }
         Invoke-External iscc ${IsccFile} /O"${ProjectRoot}/release" /F"${OutputName}-Installer"
         Remove-Item -Path Package -Recurse
         Pop-Location -Stack BuildTemp

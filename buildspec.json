@@ -36,7 +36,7 @@
     },
     "name": "obs-roi-ui",
     "displayName": "ROI Editor Plus",
-    "version": "1.3.0",
+    "version": "1.3.1",
     "author": "omegatron (fork of Dennis Sädtler's obs-roi-ui)",
     "website": "https://github.com/omegatron/obs-roi-ui",
     "email": "krusher00@gmail.com",

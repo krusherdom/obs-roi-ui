@@ -932,6 +932,19 @@
     </widget>
    </item>
    <item>
+    <widget class="QLabel" name="amfSafeModeLabel">
+     <property name="text">
+      <string>ROI.AmfSafeModeNote</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="visible">
+      <bool>false</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
     <layout class="QHBoxLayout" name="horizontalLayout_2">
      <item>
       <widget class="QCheckBox" name="enableRoi">
@@ -957,6 +970,16 @@
       <widget class="QCheckBox" name="excludeRecordings">
        <property name="text">
         <string>ROI.ExcludeRecordingEncoder</string>
+       </property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QCheckBox" name="amfLiveUpdates">
+       <property name="text">
+        <string>ROI.AmfLiveUpdates</string>
+       </property>
+       <property name="toolTip">
+        <string>ROI.AmfLiveUpdates.Tooltip</string>
        </property>
       </widget>
      </item>

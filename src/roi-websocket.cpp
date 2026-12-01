@@ -110,6 +110,18 @@ static void GetStatusRequest(obs_data_t *, obs_data_t *response_data, void *)
 	});
 }
 
+#ifdef ROI_DEBUG
+/* Debug builds only: exercise the encoder-error watchdog (halt + notice)
+ * without hardware that actually fails */
+static void SimulateEncoderErrorRequest(obs_data_t *request_data,
+					obs_data_t *response_data, void *)
+{
+	const char *name = obs_data_get_string(request_data, "output");
+	RoiHandleEncoderError(name && *name ? name : "simulated");
+	obs_data_set_bool(response_data, "success", true);
+}
+#endif
+
 void EmitRegionEnabledChanged(const char *id, bool enabled)
 {
 	if (!vendor)
@@ -140,6 +152,12 @@ extern "C" void InitRoiWebsocket(void)
 					      ToggleRegionRequest, nullptr);
 	obs_websocket_vendor_register_request(vendor, "get_status",
 					      GetStatusRequest, nullptr);
+#ifdef ROI_DEBUG
+	obs_websocket_vendor_register_request(vendor,
+					      "simulate_encoder_error",
+					      SimulateEncoderErrorRequest,
+					      nullptr);
+#endif
 
 	obs_log(LOG_INFO, "obs-websocket vendor API registered");
 }

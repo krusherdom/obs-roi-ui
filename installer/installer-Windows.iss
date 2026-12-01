@@ -5,7 +5,7 @@
 
 #define MyAppName "ROI Editor Plus"
 #define MyAppModule "obs-roi-ui"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.3.1"
 #define MyAppPublisher "omegatron (fork of Dennis Sädtler's obs-roi-ui)"
 #define MyAppURL "https://github.com/omegatron/obs-roi-ui"
 

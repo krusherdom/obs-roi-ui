@@ -57,9 +57,26 @@ priority band.
 ### Encoder support
 
 - NVIDIA NVENC (H.264 / HEVC / AV1)
-- AMD AMF (H.264 / HEVC / AV1; negative priorities are ignored by AMF)
+- AMD AMF (H.264 / HEVC / AV1; negative priorities are ignored by AMF) — see *AMD notes* below
 - Intel QSV (H.264 / HEVC / AV1)
 - x264
+
+### AMD notes (safe mode)
+
+Using ROI with an AMD AMF encoder has been reported to stop the stream with
+`SubmitInput failed: AMF_FAIL` or to freeze OBS on Radeon GPUs (including the RX 9070 XT, OBS 31–32).
+The root cause is not confirmed yet; repeated ROI changes mid-encode are suspected to make it worse.
+Since 1.3.1, AMD encoders run in **safe mode** by default:
+
+- While live, the **first region set** applied to the AMD encoder is kept until the output stops.
+  Later scene switches, tracked scene items and edits take effect the next time the output starts.
+- *AMD: live ROI updates (experimental)* in the editor turns live updates back on (at most one
+  change every 2 seconds) at your own risk.
+- If an output stops with an encoder error while ROI is applied, the plugin clears all regions,
+  turns ROI off and shows a notice with a pre-filled **Report on GitHub** button, instead of
+  retrying into the same failure.
+- If OBS froze or crashed while ROI was applied to an AMD encoder, the next launch shows the same
+  notice, turns ROI off and forces safe mode back on.
 
 ## Encoder Output Preview
 
@@ -115,7 +132,7 @@ within about a second.
 
 ## Reporting problems
 
-Please open an issue at <https://github.com/omegatron/obs-roi-ui/issues> and include:
+Please open an issue at <https://github.com/krusherdom/obs-roi-ui/issues> (or use the **Report on GitHub** button if the plugin shows an error notice) and include:
 
 1. **Your OBS log** — in OBS: *Help → Log Files → Upload Current Log* (or attach the file from
    `%APPDATA%\obs-studio\logs`). If OBS crashed, also attach the newest file from

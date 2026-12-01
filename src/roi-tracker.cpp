@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 static constexpr uint32_t kBlockAlign = 16; /* H.264 as baseline */
 static constexpr int32_t kMinBlockSize = 16;
@@ -218,6 +219,26 @@ static bool RoiEqual(const obs_encoder_roi &a, const obs_encoder_roi &b)
 	       a.right == b.right && a.priority == b.priority;
 }
 
+static bool RectsEqual(const std::vector<obs_encoder_roi> &a,
+		       const std::vector<obs_encoder_roi> &b)
+{
+	return a.size() == b.size() &&
+	       std::equal(a.begin(), a.end(), b.begin(), RoiEqual);
+}
+
+bool RoiIsAmfEncoder(obs_encoder_t *encoder)
+{
+	const char *id = encoder ? obs_encoder_get_id(encoder) : nullptr;
+	/* h264_texture_amf, h265_texture_amf, av1_texture_amf and the
+	 * *_fallback_amf variants */
+	return id && strstr(id, "_amf") != nullptr;
+}
+
+static const char *SafeStr(const char *s)
+{
+	return s ? s : "";
+}
+
 void RoiTracker::Publish(std::shared_ptr<const RoiSnapshot> snap)
 {
 	std::lock_guard<std::mutex> lock(snapshot_mutex);
@@ -347,6 +368,26 @@ void RoiTracker::Apply(const RoiSnapshot &snap,
 		       std::vector<obs_encoder_roi> &&rects, bool force,
 		       bool rate_limited)
 {
+	/* Apply runs on the UI thread (ApplyNow) and the graphics thread
+	 * (Tick); serialise everything, including the clear+add sequences so
+	 * two applies can never interleave on one encoder. */
+	std::lock_guard<std::mutex> lock(apply_mutex);
+
+	if (halted.load())
+		return;
+
+	retry_pending = false;
+
+	/* Drop state for encoders that no longer exist */
+	states.erase(std::remove_if(states.begin(), states.end(),
+				    [](const EncoderState &st) {
+					    OBSEncoderAutoRelease enc =
+						    obs_weak_encoder_get_encoder(
+							    st.weak);
+					    return !enc;
+				    }),
+		     states.end());
+
 	/* Resolve weak refs; the strong refs also keep the encoders alive
 	 * for the duration of the apply */
 	std::vector<OBSEncoderAutoRelease> strong;
@@ -365,30 +406,136 @@ void RoiTracker::Apply(const RoiSnapshot &snap,
 		encoders.push_back(enc);
 	}
 
-	const bool same_rects =
-		rects.size() == last_applied.size() &&
-		std::equal(rects.begin(), rects.end(), last_applied.begin(),
-			   RoiEqual);
-	const bool changed = force || !same_rects || encoders != last_encoders;
-	if (!changed)
-		return;
-
 	const uint64_t now = os_gettime_ns();
-	if (rate_limited && now - last_apply_ns < snap.min_interval_ns)
-		return; /* the tick retries on a later frame */
+	size_t applied_to = 0;
+	std::string applied_names;
 
 	for (obs_encoder_t *enc : encoders) {
+		auto it = std::find_if(
+			states.begin(), states.end(),
+			[enc](const EncoderState &st) {
+				return obs_weak_encoder_references_encoder(
+					st.weak, enc);
+			});
+		if (it == states.end()) {
+			EncoderState st;
+			st.weak = OBSGetWeakRef(enc);
+			st.amf = RoiIsAmfEncoder(enc);
+			st.name = SafeStr(obs_encoder_get_name(enc));
+			st.id = SafeStr(obs_encoder_get_id(enc));
+			states.push_back(std::move(st));
+			it = states.end() - 1;
+		}
+		EncoderState &st = *it;
+
+		const bool active = obs_encoder_active(enc);
+		if (st.amf && !active) {
+			st.locked = false;
+			st.lock_logged = false;
+		}
+
+		/* Nothing applied yet and nothing to apply counts as equal */
+		const bool same = st.has_applied
+					  ? RectsEqual(rects, st.applied)
+					  : rects.empty();
+
+		bool lock_now = false;
+		bool safe_path = false;
+		if (st.amf && active && !snap.amf_live_updates) {
+			/* AMF safe mode: while encoding, the first non-empty
+			 * region set is applied and then frozen until the
+			 * output stops. */
+			safe_path = true;
+			if (rects.empty()) {
+				/* Clearing is always allowed: with no ROI set,
+				 * OBS's AMF encoder stops attaching the ROI map
+				 * at all. It does not consume or release the
+				 * lock. */
+				if (same)
+					continue;
+			} else if (st.locked) {
+				if (!same && !st.lock_logged) {
+					blog(LOG_INFO,
+					     "[obs-roi-ui] AMF safe mode: ignoring ROI change for '%s' (%s) while it is encoding; "
+					     "it will apply when the output restarts",
+					     st.name.c_str(), st.id.c_str());
+					st.lock_logged = true;
+				}
+				continue;
+			} else {
+				st.locked = true;
+				lock_now = true;
+				if (same) {
+					blog(LOG_INFO,
+					     "[obs-roi-ui] AMF safe mode: ROI locked for '%s' (%s) with %zu regions until the output stops",
+					     st.name.c_str(), st.id.c_str(),
+					     st.applied.size());
+					continue;
+				}
+			}
+		} else if (same && !force) {
+			continue;
+		}
+
+		if (!safe_path) {
+			uint64_t interval = 0;
+			if (st.amf && active)
+				interval = snap.amf_min_interval_ns;
+			else if (rate_limited)
+				interval = snap.min_interval_ns;
+
+			if (interval && now - st.last_apply_ns < interval) {
+				retry_pending = true; /* tick retries later */
+				continue;
+			}
+		}
+
 		obs_encoder_clear_roi(enc);
-		for (const obs_encoder_roi &roi : rects)
-			obs_encoder_add_roi(enc, &roi);
+		size_t accepted = 0;
+		for (const obs_encoder_roi &roi : rects) {
+			if (obs_encoder_add_roi(enc, &roi))
+				accepted++;
+		}
+		if (accepted != rects.size())
+			blog(LOG_WARNING,
+			     "[obs-roi-ui] encoder '%s' rejected %zu of %zu regions",
+			     st.name.c_str(), rects.size() - accepted,
+			     rects.size());
+
+		st.applied = rects;
+		st.has_applied = true;
+		st.last_apply_ns = now;
+
+		if (lock_now)
+			blog(LOG_INFO,
+			     "[obs-roi-ui] AMF safe mode: ROI locked for '%s' (%s) with %zu regions until the output stops; "
+			     "live updates disabled",
+			     st.name.c_str(), st.id.c_str(), rects.size());
+
+		applied_to++;
+		if (!applied_names.empty())
+			applied_names += ", ";
+		applied_names += st.name + " (" + st.id + ")";
 	}
 
-	blog(LOG_DEBUG, "[obs-roi-ui] applied %zu regions to %zu encoders",
-	     rects.size(), encoders.size());
+	/* INFO so normal user logs show when ROI changed relative to any
+	 * encoder error; rate limited for live tracking. */
+	if (applied_to && now - last_log_ns >= 2000000000ULL) {
+		float pmin = 0.0f, pmax = 0.0f;
+		if (!rects.empty()) {
+			pmin = pmax = rects[0].priority;
+			for (const obs_encoder_roi &roi : rects) {
+				pmin = std::min(pmin, roi.priority);
+				pmax = std::max(pmax, roi.priority);
+			}
+		}
+		blog(LOG_INFO,
+		     "[obs-roi-ui] applied %zu regions (priority %.2f..%.2f) to: %s",
+		     rects.size(), pmin, pmax, applied_names.c_str());
+		last_log_ns = now;
+	}
 
-	last_applied = std::move(rects);
-	last_encoders = std::move(encoders);
-	last_apply_ns = now;
+	UpdateMarkerLocked();
 }
 
 void RoiTracker::ApplyNow(bool force)
@@ -402,7 +549,8 @@ void RoiTracker::ApplyNow(bool force)
 		return;
 
 	/* UI-driven applies are not rate limited (they're infrequent and
-	 * must not be silently dropped); per-frame tick applies are. */
+	 * must not be silently dropped); per-frame tick applies are. Active
+	 * AMF encoders are always locked or rate limited. */
 	Apply(*snap, EvaluateOutputRects(*snap), force, false);
 }
 
@@ -410,17 +558,161 @@ void RoiTracker::Tick(void *param, float)
 {
 	auto self = static_cast<RoiTracker *>(param);
 
+	if (self->halted.load())
+		return;
+
 	std::shared_ptr<const RoiSnapshot> snap;
 	{
 		std::lock_guard<std::mutex> lock(self->snapshot_mutex);
 		snap = self->snapshot;
 	}
 
-	/* Static-only configurations are fully handled by UI-driven applies */
-	if (!snap || !snap->has_tracked)
+	/* Static-only configurations are fully handled by UI-driven applies,
+	 * unless one of them was deferred by a rate limit */
+	if (!snap || (!snap->has_tracked && !self->retry_pending.load()))
 		return;
 
 	self->Apply(*snap, EvaluateOutputRects(*snap), false, true);
+}
+
+/*
+ * Watchdog / diagnostics
+ */
+
+RoiAppliedInfo RoiTracker::GetAppliedInfo()
+{
+	std::lock_guard<std::mutex> lock(apply_mutex);
+
+	RoiAppliedInfo info;
+	for (const EncoderState &st : states) {
+		if (!st.has_applied || st.applied.empty())
+			continue;
+		OBSEncoderAutoRelease enc =
+			obs_weak_encoder_get_encoder(st.weak);
+		if (!enc)
+			continue;
+		if (!info.encoders.empty())
+			info.encoders += ", ";
+		info.encoders += st.name + " (" + st.id + ")";
+		info.region_count =
+			std::max(info.region_count, st.applied.size());
+		info.any_amf |= st.amf;
+	}
+	return info;
+}
+
+RoiAppliedInfo RoiTracker::Halt(const char *reason)
+{
+	std::lock_guard<std::mutex> lock(apply_mutex);
+
+	RoiAppliedInfo info;
+	halted = true;
+	retry_pending = false;
+
+	for (EncoderState &st : states) {
+		OBSEncoderAutoRelease enc =
+			obs_weak_encoder_get_encoder(st.weak);
+		if (enc && st.has_applied && !st.applied.empty()) {
+			if (!info.encoders.empty())
+				info.encoders += ", ";
+			info.encoders += st.name + " (" + st.id + ")";
+			info.region_count =
+				std::max(info.region_count, st.applied.size());
+			info.any_amf |= st.amf;
+			obs_encoder_clear_roi(enc);
+		}
+		st.applied.clear();
+		st.has_applied = false;
+		st.locked = false;
+		st.lock_logged = false;
+	}
+
+	blog(LOG_ERROR,
+	     "[obs-roi-ui] ROI halted (%s). Regions were cleared from: %s (%zu regions). "
+	     "Re-enable ROI in the editor to resume.",
+	     SafeStr(reason),
+	     info.encoders.empty() ? "<none>" : info.encoders.c_str(),
+	     info.region_count);
+
+	UpdateMarkerLocked();
+	return info;
+}
+
+void RoiTracker::Resume()
+{
+	if (halted.exchange(false))
+		blog(LOG_INFO, "[obs-roi-ui] ROI resumed");
+}
+
+void RoiTracker::OutputsChanged()
+{
+	std::lock_guard<std::mutex> lock(apply_mutex);
+
+	for (EncoderState &st : states) {
+		OBSEncoderAutoRelease enc =
+			obs_weak_encoder_get_encoder(st.weak);
+		if (!enc || !obs_encoder_active(enc)) {
+			st.locked = false;
+			st.lock_logged = false;
+		}
+	}
+	UpdateMarkerLocked();
+}
+
+static std::string MarkerPath()
+{
+	char *dir = obs_module_config_path("");
+	if (dir) {
+		os_mkdirs(dir);
+		bfree(dir);
+	}
+	char *path = obs_module_config_path("roi-active.marker");
+	std::string result = path ? path : "";
+	bfree(path);
+	return result;
+}
+
+bool RoiMarkerExists()
+{
+	const std::string path = MarkerPath();
+	return !path.empty() && os_file_exists(path.c_str());
+}
+
+void RoiTracker::UpdateMarkerLocked()
+{
+	bool want = false;
+	for (const EncoderState &st : states) {
+		if (!st.amf || !st.has_applied || st.applied.empty())
+			continue;
+		OBSEncoderAutoRelease enc =
+			obs_weak_encoder_get_encoder(st.weak);
+		if (enc && obs_encoder_active(enc)) {
+			want = true;
+			break;
+		}
+	}
+
+	if (want == marker_present)
+		return;
+
+	const std::string path = MarkerPath();
+	if (path.empty())
+		return;
+
+	if (want)
+		os_quick_write_utf8_file(path.c_str(), "1", 1, false);
+	else
+		os_unlink(path.c_str());
+	marker_present = want;
+}
+
+void RoiTracker::RemoveMarker()
+{
+	std::lock_guard<std::mutex> lock(apply_mutex);
+	const std::string path = MarkerPath();
+	if (!path.empty())
+		os_unlink(path.c_str());
+	marker_present = false;
 }
 
 void RoiTracker::Start()

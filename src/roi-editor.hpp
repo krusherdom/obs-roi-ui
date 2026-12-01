@@ -99,6 +99,12 @@ public:
 	bool RoiGloballyEnabled() const;
 	size_t TotalRegionCount() const;
 
+	/* Watchdog notice (UI thread only). unclean_exit: the previous session
+	 * ended while ROI was applied to an active AMF encoder. */
+	void ShowErrorNotice(bool unclean_exit, const QString &output_name,
+			     const QString &encoders, size_t region_count);
+	void ForceAmfSafeMode();
+
 public slots:
 	void ShowHideDialog();
 	void UpdateEncoders();
@@ -218,6 +224,10 @@ private:
 enum ROIDataRoles { ROIData = Qt::UserRole };
 
 extern RoiEditor *roi_edit;
+
+/* Halt ROI and notify the user after an encoder error on an output. Safe to
+ * call from any thread. Does nothing if no ROI is currently applied. */
+void RoiHandleEncoderError(const char *output_name);
 
 class RoiListItem : public QListWidgetItem {
 

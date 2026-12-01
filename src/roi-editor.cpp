@@ -12,10 +12,17 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <plugin-support.h>
 #include <graphics/matrix4.h>
+#include <util/platform.h>
 #include <util/profiler.hpp>
 
 #include <QAction>
+#include <QDesktopServices>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QUrl>
+#include <QUrlQuery>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QImage>
@@ -73,9 +80,18 @@ RoiEditor::RoiEditor(QWidget *parent)
 	connect(ui->close, &QPushButton::clicked, this, &RoiEditor::close);
 	connect(ui->roiPropName, &QLineEdit::editingFinished, this,
 		&RoiEditor::PropertiesChanges);
+	/* Must be connected before UpdateEncoders: re-enabling ROI after the
+	 * watchdog halted it resumes the tracker first. */
+	connect(ui->enableRoi, &QCheckBox::checkStateChanged, this,
+		[](Qt::CheckState state) {
+			if (state == Qt::Checked)
+				GetRoiTracker()->Resume();
+		});
 	connect(ui->enableRoi, &QCheckBox::checkStateChanged, this,
 		&RoiEditor::UpdateEncoders);
 	connect(ui->excludeRecordings, &QCheckBox::checkStateChanged, this,
+		&RoiEditor::UpdateEncoders);
+	connect(ui->amfLiveUpdates, &QCheckBox::checkStateChanged, this,
 		&RoiEditor::UpdateEncoders);
 
 	connect(ui->sceneSelect, &QComboBox::currentIndexChanged, this,
@@ -1842,6 +1858,13 @@ void RoiEditor::UpdateEncoders()
 
 	snap->enabled = ui->enableRoi->isChecked();
 	snap->max_regions = ui->regionSafetyCap->isChecked() ? 250 : 0;
+	snap->amf_live_updates = ui->amfLiveUpdates->isChecked();
+
+	bool has_amf = false;
+	for (obs_encoder_t *enc : encoders)
+		has_amf |= RoiIsAmfEncoder(enc);
+	ui->amfSafeModeLabel->setVisible(has_amf &&
+					 !ui->amfLiveUpdates->isChecked());
 	snap->scene = OBSGetWeakRef(scene);
 
 	if (snap->enabled && roi_data.count(uuid)) {
@@ -2395,6 +2418,8 @@ void RoiEditor::LoadRoisFromOBSData(obs_data_t *obj)
 	ui->enableRoi->setChecked(obs_data_get_bool(obj, "enabled"));
 	ui->excludeRecordings->setChecked(
 		obs_data_get_bool(obj, "ignore_recording_encoder"));
+	ui->amfLiveUpdates->setChecked(
+		obs_data_get_bool(obj, "amf_live_updates"));
 
 	debug_draw = obs_data_get_bool(obj, "debug_draw");
 	debug_draw_single = obs_data_get_bool(obj, "debug_draw_single");
@@ -2544,6 +2569,8 @@ void RoiEditor::SaveRoisToOBSData(obs_data_t *obj) const
 			  enumerate_all_encoders);
 	obs_data_set_bool(obj, "ignore_recording_encoder",
 			  ui->excludeRecordings->isChecked());
+	obs_data_set_bool(obj, "amf_live_updates",
+			  ui->amfLiveUpdates->isChecked());
 }
 
 /*
@@ -2677,6 +2704,185 @@ static void SaveRoiEditor(obs_data_t *save_data, bool saving, void *)
 	}
 }
 
+/*
+ * Watchdog: encoder errors and unclean exits
+ */
+
+static constexpr const char *kIssuesUrl =
+	"https://github.com/krusherdom/obs-roi-ui/issues/new";
+
+/* Set at load if the previous session ended with ROI on an active AMF
+ * encoder (freeze/crash); reported once OBS has finished loading. */
+static bool previous_session_unclean = false;
+
+/* One stop-signal connection per frontend output kind. Outputs can be
+ * destroyed and recreated between sessions (e.g. the enhanced-broadcasting
+ * multitrack output), so hold a weak ref and only disconnect if the output
+ * still exists; a destroyed output takes its signal handler with it. */
+enum OutputKind { kOutStream, kOutRecord, kOutReplay, kOutCount };
+static OBSWeakOutputAutoRelease hooked_outputs[kOutCount];
+
+static void OutputStopped(void *, calldata_t *cd);
+
+static void UnhookOutput(OutputKind kind)
+{
+	OBSOutputAutoRelease output =
+		obs_weak_output_get_output(hooked_outputs[kind]);
+	if (output)
+		signal_handler_disconnect(obs_output_get_signal_handler(output),
+					  "stop", OutputStopped, nullptr);
+	hooked_outputs[kind] = nullptr;
+}
+
+static void UnhookAllOutputs()
+{
+	for (int kind = 0; kind < kOutCount; kind++)
+		UnhookOutput(static_cast<OutputKind>(kind));
+}
+
+void RoiHandleEncoderError(const char *output_name)
+{
+	RoiTracker *tracker = GetRoiTracker();
+	if (tracker->IsHalted() || tracker->GetAppliedInfo().region_count == 0)
+		return;
+
+	RoiAppliedInfo info = tracker->Halt("encoder error");
+
+	QString name = QString::fromUtf8(output_name ? output_name : "");
+	QString encoders = QString::fromStdString(info.encoders);
+	size_t count = info.region_count;
+
+	QMetaObject::invokeMethod(
+		roi_edit,
+		[name, encoders, count]() {
+			/* Reflect the halt in the UI; unchecking does not
+			 * resume (only checking does) */
+			roi_edit->ui->enableRoi->setChecked(false);
+			roi_edit->ShowErrorNotice(false, name, encoders, count);
+		},
+		Qt::QueuedConnection);
+}
+
+static void OutputStopped(void *, calldata_t *cd)
+{
+	const int code = (int)calldata_int(cd, "code");
+	if (code != OBS_OUTPUT_ENCODE_ERROR)
+		return;
+
+	obs_output_t *output =
+		static_cast<obs_output_t *>(calldata_ptr(cd, "output"));
+	RoiHandleEncoderError(output ? obs_output_get_name(output) : nullptr);
+}
+
+static void HookOutput(OutputKind kind, obs_output_t *output)
+{
+	UnhookOutput(kind);
+	if (!output)
+		return;
+	signal_handler_connect(obs_output_get_signal_handler(output), "stop",
+			       OutputStopped, nullptr);
+	hooked_outputs[kind] = obs_output_get_weak_output(output);
+}
+
+void RoiEditor::ForceAmfSafeMode()
+{
+	if (ui->amfLiveUpdates->isChecked()) {
+		blog(LOG_WARNING,
+		     "[obs-roi-ui] forcing AMD safe mode after an unclean exit");
+		ui->amfLiveUpdates->setChecked(false);
+	}
+}
+
+static QString ConfigSubdir(const char *sub)
+{
+	char *path = os_get_config_path_ptr(sub);
+	QString result = QString::fromUtf8(path ? path : "");
+	bfree(path);
+	return result;
+}
+
+void RoiEditor::ShowErrorNotice(bool unclean_exit, const QString &output_name,
+				const QString &encoders, size_t region_count)
+{
+	QString text;
+	if (unclean_exit) {
+		text = QString::fromUtf8(obs_module_text("ROI.Error.UncleanText"));
+	} else {
+		text = QString::fromUtf8(obs_module_text("ROI.Error.EncoderText"))
+			       .arg(output_name.isEmpty() ? QStringLiteral("?")
+							  : output_name,
+				    encoders.isEmpty() ? QStringLiteral("?")
+						       : encoders)
+			       .arg(region_count);
+	}
+
+	auto *box = new QMessageBox(
+		QMessageBox::Warning,
+		QString::fromUtf8(obs_module_text("ROI.Error.Title")), text,
+		QMessageBox::NoButton,
+		static_cast<QWidget *>(obs_frontend_get_main_window()));
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowModality(Qt::NonModal);
+
+	QPushButton *report = box->addButton(
+		QString::fromUtf8(obs_module_text("ROI.Error.Report")),
+		QMessageBox::ActionRole);
+	QPushButton *folder = box->addButton(
+		QString::fromUtf8(obs_module_text(unclean_exit
+							  ? "ROI.Error.OpenCrashes"
+							  : "ROI.Error.OpenLogs")),
+		QMessageBox::ActionRole);
+	box->addButton(QMessageBox::Close);
+
+	const QString title =
+		unclean_exit
+			? QStringLiteral("OBS froze/crashed with ROI on AMD encoder")
+			: QStringLiteral("Encoder error with ROI: %1")
+				  .arg(encoders.isEmpty() ? QStringLiteral("unknown encoder")
+							  : encoders);
+
+	QString body;
+	body += QStringLiteral("**What happened**\n");
+	body += unclean_exit
+			? QStringLiteral("OBS did not shut down cleanly while ROI was applied to an AMD encoder (freeze or crash).\n\n")
+			: QStringLiteral("The `%1` output stopped with an encoder error while ROI was applied.\n\n")
+				  .arg(output_name);
+	body += QStringLiteral("**Details (filled in automatically)**\n");
+	body += QStringLiteral("- ROI Editor Plus version: %1\n").arg(QString::fromUtf8(PLUGIN_VERSION));
+	body += QStringLiteral("- OBS version: %1\n").arg(QString::fromUtf8(obs_get_version_string()));
+	if (!unclean_exit) {
+		body += QStringLiteral("- Encoder(s): %1\n").arg(encoders);
+		body += QStringLiteral("- Region count: %1\n").arg(region_count);
+	}
+	body += QStringLiteral("- AMD live ROI updates: %1\n")
+			.arg(ui->amfLiveUpdates->isChecked() ? QStringLiteral("on")
+							     : QStringLiteral("off (safe mode)"));
+	body += QStringLiteral("- GPU: <please fill in>\n\n");
+	body += QStringLiteral("**OBS log**\nPlease paste the link from Help > Log Files > Upload Current Log File");
+	body += unclean_exit ? QStringLiteral(" (or Upload Previous Log File), and attach the newest file from the crashes folder if there is one.\n")
+			     : QStringLiteral(".\n");
+
+	QUrlQuery query;
+	query.addQueryItem(QStringLiteral("title"), title);
+	query.addQueryItem(QStringLiteral("body"), body);
+	QUrl url(QString::fromUtf8(kIssuesUrl));
+	url.setQuery(query);
+
+	const QString folderPath = ConfigSubdir(unclean_exit ? "obs-studio/crashes"
+							     : "obs-studio/logs");
+
+	connect(box, &QMessageBox::buttonClicked, box,
+		[report, folder, url, folderPath](QAbstractButton *button) {
+			if (button == report)
+				QDesktopServices::openUrl(url);
+			else if (button == folder && !folderPath.isEmpty())
+				QDesktopServices::openUrl(
+					QUrl::fromLocalFile(folderPath));
+		});
+
+	box->show();
+}
+
 static void OBSEvent(obs_frontend_event event, void *)
 {
 	switch (event) {
@@ -2684,15 +2890,50 @@ static void OBSEvent(obs_frontend_event event, void *)
 	 * signals were only connected after the first manual scene switch,
 	 * leaving item tracking dead from startup until then. */
 	case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+		if (previous_session_unclean) {
+			/* Safe mode is the default, so forcing it alone would
+			 * not stop a repeat freeze: also turn ROI off until the
+			 * user re-enables it. */
+			previous_session_unclean = false;
+			roi_edit->ForceAmfSafeMode();
+			roi_edit->ui->enableRoi->setChecked(false);
+			roi_edit->ShowErrorNotice(true, QString(), QString(), 0);
+		}
+		[[fallthrough]];
 	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
 	case OBS_FRONTEND_EVENT_SCENE_CHANGED:
 		roi_edit->UpdateEncoders();
 		roi_edit->ConnectSceneSignals();
 		break;
-	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
-	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
-	case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED:
+	case OBS_FRONTEND_EVENT_STREAMING_STARTED: {
+		OBSOutputAutoRelease out = obs_frontend_get_streaming_output();
+		HookOutput(kOutStream, out);
 		roi_edit->UpdateEncoders();
+		GetRoiTracker()->OutputsChanged();
+		break;
+	}
+	case OBS_FRONTEND_EVENT_RECORDING_STARTED: {
+		OBSOutputAutoRelease out = obs_frontend_get_recording_output();
+		HookOutput(kOutRecord, out);
+		roi_edit->UpdateEncoders();
+		GetRoiTracker()->OutputsChanged();
+		break;
+	}
+	case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED: {
+		OBSOutputAutoRelease out =
+			obs_frontend_get_replay_buffer_output();
+		HookOutput(kOutReplay, out);
+		roi_edit->UpdateEncoders();
+		GetRoiTracker()->OutputsChanged();
+		break;
+	}
+	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
+	case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+	case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED:
+		GetRoiTracker()->OutputsChanged();
+		break;
+	case OBS_FRONTEND_EVENT_EXIT:
+		UnhookAllOutputs();
 		break;
 	default:
 		break;
@@ -2719,6 +2960,14 @@ extern "C" void InitRoiEditor()
 	obs_frontend_add_save_callback(SaveRoiEditor, nullptr);
 	obs_frontend_add_event_callback(OBSEvent, nullptr);
 
+	/* A marker left behind means the last session froze or crashed while
+	 * ROI was applied to an active AMF encoder */
+	previous_session_unclean = RoiMarkerExists();
+	if (previous_session_unclean)
+		blog(LOG_WARNING,
+		     "[obs-roi-ui] previous session ended uncleanly while ROI was applied to an AMD encoder");
+	GetRoiTracker()->RemoveMarker();
+
 	GetRoiTracker()->Start();
 
 	QAction::connect(action, &QAction::triggered, roi_edit,
@@ -2728,4 +2977,7 @@ extern "C" void InitRoiEditor()
 extern "C" void FreeRoiEditor()
 {
 	GetRoiTracker()->Stop();
+	UnhookAllOutputs();
+	/* Clean shutdown: not a freeze/crash */
+	GetRoiTracker()->RemoveMarker();
 }
